@@ -1,0 +1,12 @@
+.gradle/
+.kotlin/
+**/build/
+local.properties
+.signing/
+dist/
+.idea/
+*.iml
+app/src/main/assets/engine/
+
+__pycache__/
+*.pyc

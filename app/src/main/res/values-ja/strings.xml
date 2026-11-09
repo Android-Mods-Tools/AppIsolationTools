@@ -1,0 +1,37 @@
+<resources>
+    <string name="app_name">App Isolation Tools</string>
+    <string name="tab_apps">アプリ</string>
+    <string name="tab_diagnostics">診断</string>
+    <string name="tab_about">情報</string>
+    <string name="target_name">DKTools</string>
+    <string name="isolation_toggle">次回の起動から分離する</string>
+    <string name="isolation_detail">対象アプリと隔離プロセスを、モジュールの読み込み対象から除外します。APKや検査処理は変更しません。設定は新しく起動するプロセスに反映されます。</string>
+    <string name="state_root_required">Rootを許可すると、現在の設定を確認できます。</string>
+    <string name="state_not_installed">対応するDKToolsがインストールされていません。</string>
+    <string name="state_repair">エンジンの更新が中断されています。元のエンジンへ復元してください。</string>
+    <string name="state_restart_pending">エンジンの更新を準備済みです。システム側の再読み込み後に反映されます。</string>
+    <string name="state_engine_required">対応するシステム側エンジンが、まだ読み込まれていません。</string>
+    <string name="state_configured">分離を設定済みです。対象アプリを起動して結果を確認してください。</string>
+    <string name="state_off">分離はオフです。</string>
+    <string name="engine_title">システム側エンジン</string>
+    <string name="engine_detail">RootとOnyxZygisk v1.09が必要です。対象アプリへのモジュール読み込みを省略し、専用のマウント環境を使用します。</string>
+    <string name="install_engine">エンジンの更新を準備</string>
+    <string name="stage_explanation">現在のOnyxZygiskエンジンをバックアップし、対応版への更新を準備します。端末やアプリは再起動しません。更新はシステム側を読み込み直した後に反映されます。</string>
+    <string name="stage_confirm">保存して準備する</string>
+    <string name="restore_engine">元のエンジンへ戻す</string>
+    <string name="restore_explanation">分離をオフにし、保存したエンジンへ戻します。復元した版はシステム側の再読み込み後に反映されます。他のモジュール設定は維持されます。</string>
+    <string name="diagnostics_title">現在の状態</string>
+    <string name="diagnostics_detail">確認操作をしたときだけ診断します。常駐サービスや対象アプリの自動起動は行いません。</string>
+    <string name="engine_loaded">対応エンジンの読み込み</string>
+    <string name="policy_enabled">分離の設定</string>
+    <string name="yes">済み</string>
+    <string name="no">未完了</string>
+    <string name="no_processes">対象アプリは起動していません。</string>
+    <string name="overlay_count">システムのOverlayFSマウント: %1$s件</string>
+    <string name="verification_limit">この診断だけでは、すべての検査を通過したとは判断できません。設定・エンジンの読み込み・対象アプリの結果を分けて確認します。</string>
+    <string name="refresh">もう一度確認</string>
+    <string name="about_detail">対応アプリ向けの実行環境を分離して管理します。Rootが必要です。管理アプリ自身はバックグラウンドに常駐しません。</string>
+    <string name="licenses">オープンソースライセンス</string>
+    <string name="back">戻る</string>
+    <string name="error_detail">操作を完了できませんでした。\n%1$s</string>
+</resources>

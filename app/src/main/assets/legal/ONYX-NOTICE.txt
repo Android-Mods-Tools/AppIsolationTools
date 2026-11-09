@@ -1,0 +1,6 @@
+OnyxZygisk system engine
+AGPL-3.0
+Upstream: https://github.com/OnyxZygisk/OnyxZygisk
+Authors: JingMatrix; Sai; Matsuzaka Yuki; upstream contributors.
+
+The engine is staged as a root component. It is never loaded as a library by this Android app.

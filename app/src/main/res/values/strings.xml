@@ -1,0 +1,37 @@
+<resources>
+    <string name="app_name">App Isolation Tools</string>
+    <string name="tab_apps">Apps</string>
+    <string name="tab_diagnostics">Diagnostics</string>
+    <string name="tab_about">About</string>
+    <string name="target_name">DKTools</string>
+    <string name="isolation_toggle">Isolate on next launch</string>
+    <string name="isolation_detail">Exclude the app and its isolated processes from module loading. The app APK and its checks stay intact. Changes apply to newly started processes.</string>
+    <string name="state_root_required">Allow root access to check the current configuration.</string>
+    <string name="state_not_installed">The supported DKTools edition is not installed.</string>
+    <string name="state_repair">An engine update was interrupted. Restore the previous engine before continuing.</string>
+    <string name="state_restart_pending">Engine update staged. It will load when the system engine is reloaded.</string>
+    <string name="state_engine_required">The compatible system engine has not loaded.</string>
+    <string name="state_configured">Isolation is configured. Launch the target app to verify the result.</string>
+    <string name="state_off">Isolation is off.</string>
+    <string name="engine_title">System engine</string>
+    <string name="engine_detail">Requires root and OnyxZygisk v1.09. The engine skips selected apps when loading modules and provides a separate mount environment.</string>
+    <string name="install_engine">Stage engine update</string>
+    <string name="stage_explanation">Back up the current OnyxZygisk engine and stage the compatible version. This does not restart the device or any app. The update takes effect when the system engine is reloaded.</string>
+    <string name="stage_confirm">Back up and stage</string>
+    <string name="restore_engine">Restore previous engine</string>
+    <string name="restore_explanation">Disable isolation and restore the saved engine files. The restored engine loads when the system engine is reloaded. Other module settings remain intact.</string>
+    <string name="diagnostics_title">Current configuration</string>
+    <string name="diagnostics_detail">Checks run only when requested. This app does not keep a service running or launch the target app.</string>
+    <string name="engine_loaded">Compatible engine loaded</string>
+    <string name="policy_enabled">Isolation configured</string>
+    <string name="yes">Yes</string>
+    <string name="no">No</string>
+    <string name="no_processes">The target app is not running.</string>
+    <string name="overlay_count">System overlay mounts: %1$s</string>
+    <string name="verification_limit">These checks do not prove that every integrity test passes. Configuration, engine loading and the target app result are separate states.</string>
+    <string name="refresh">Check again</string>
+    <string name="about_detail">Manage a separate execution environment for supported apps. Root access is required. The manager itself has no persistent background service.</string>
+    <string name="licenses">Open-source licenses</string>
+    <string name="back">Back</string>
+    <string name="error_detail">Could not complete the operation.\n%1$s</string>
+</resources>
