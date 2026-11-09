@@ -1,5 +1,7 @@
 # App Isolation Tools
 
+- Keep this app and its engine changes local only. No GitHub publication or release upload until the user explicitly authorizes publication again.
+
 - Kotlin, SDK 37, Android 16/17. Target APKs are never modified or instrumented.
 - No target Java/JNI/native hooks, verdict replacement, maps filtering or syscall spoofing.
 - The manager has no service, periodic worker, boot job or resident daemon.
