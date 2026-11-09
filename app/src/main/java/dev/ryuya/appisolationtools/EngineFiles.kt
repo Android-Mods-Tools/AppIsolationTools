@@ -65,6 +65,7 @@ internal data class EnginePayload(val source: String, val files: Map<String, Byt
 internal class EngineFiles(
     private val module: File,
     private val privateRoot: File,
+    private val destinations: Map<String, String> = EnginePayload.destinations,
     private val prepare: (File, File) -> Unit,
 ) {
     private val backups get() = File(privateRoot, "originals")
@@ -78,11 +79,11 @@ internal class EngineFiles(
 
     fun stage(payload: EnginePayload) {
         require(!journal.exists()) { "Unfinished engine transaction: restore first" }
-        require(payload.files.keys == EnginePayload.destinations.keys)
+        require(payload.files.keys == destinations.keys)
         val properties = Properties().apply {
             if (installed.exists()) installed.inputStream().use { load(it) }
         }
-        EnginePayload.destinations.forEach { (name, relative) ->
+        destinations.forEach { (name, relative) ->
             val target = File(module, relative)
             existing(target)
             val backup = File(backups, name)
@@ -92,14 +93,14 @@ internal class EngineFiles(
             }
         }
         require(backups.mkdirs() || backups.isDirectory)
-        EnginePayload.destinations.forEach { (name, relative) ->
+        destinations.forEach { (name, relative) ->
             val backup = File(backups, name)
             if (!backup.exists()) atomicWrite(backup, File(module, relative).readBytes())
         }
         val pendingState = payload.files.entries.joinToString("") { "sha256.${it.key}=${sha256(it.value)}\n" }
         atomicWrite(journal, pendingState.toByteArray())
         try {
-            EnginePayload.destinations.forEach { (name, relative) ->
+            destinations.forEach { (name, relative) ->
                 val target = File(module, relative)
                 atomicWrite(target, requireNotNull(payload.files[name])) { prepare(it, target) }
             }
@@ -113,11 +114,11 @@ internal class EngineFiles(
     }
 
     fun restore() {
-        require(EnginePayload.destinations.keys.all { File(backups, it).isFile }) { "Complete backup is required" }
+        require(destinations.keys.all { File(backups, it).isFile }) { "Complete backup is required" }
         val accepted = listOf(installed, journal).filter { it.isFile }.map { file ->
             Properties().apply { file.inputStream().use { load(it) } }
         }
-        EnginePayload.destinations.forEach { (name, relative) ->
+        destinations.forEach { (name, relative) ->
             val target = File(module, relative)
             existing(target)
             val digest = sha256(target.readBytes())
@@ -125,7 +126,7 @@ internal class EngineFiles(
                 "Onyx changed outside this app; refusing to restore over it"
             }
         }
-        EnginePayload.destinations.forEach { (name, relative) ->
+        destinations.forEach { (name, relative) ->
             val target = File(module, relative)
             existing(target)
             atomicWrite(target, File(backups, name).readBytes()) { prepare(it, target) }

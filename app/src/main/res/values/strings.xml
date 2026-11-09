@@ -18,6 +18,9 @@
     <string name="install_engine">Stage engine update</string>
     <string name="stage_explanation">Back up the current OnyxZygisk engine and stage the compatible version. This does not restart the device or any app. The update takes effect when the system engine is reloaded.</string>
     <string name="stage_confirm">Back up and stage</string>
+    <string name="activate_engine">Activate engine · Soft restart</string>
+    <string name="activate_explanation">Reload the OnyxZygisk daemon and Android framework together. Running apps will close and the device may return to its lock screen. Root remains in the running kernel. Save your work before continuing. Staging alone never restarts Android.</string>
+    <string name="activate_confirm">Activate and soft restart</string>
     <string name="restore_engine">Restore previous engine</string>
     <string name="restore_explanation">Disable isolation and restore the saved engine files. The restored engine loads when the system engine is reloaded. Other module settings remain intact.</string>
     <string name="diagnostics_title">Current configuration</string>

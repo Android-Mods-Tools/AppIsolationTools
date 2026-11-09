@@ -123,6 +123,13 @@ class MainActivity : AppCompatActivity() {
             MaterialAlertDialogBuilder(this).setTitle(R.string.install_engine).setMessage(R.string.stage_explanation)
                 .setNegativeButton(android.R.string.cancel, null).setPositiveButton(R.string.stage_confirm) { _, _ -> model.perform("stage-engine") }.show()
         }
+        if (data?.optBoolean("engineStaged") == true && data.optBoolean("runtimeStaged") && !data.optBoolean("enginePending")) {
+            button(engine, R.string.activate_engine) {
+                MaterialAlertDialogBuilder(this).setTitle(R.string.activate_engine).setMessage(R.string.activate_explanation)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(R.string.activate_confirm) { _, _ -> model.perform("activate-engine") }.show()
+            }
+        }
         if (data?.optBoolean("engineStaged") == true || data?.optBoolean("enginePending") == true) {
             button(engine, R.string.restore_engine) {
                 MaterialAlertDialogBuilder(this).setTitle(R.string.restore_engine).setMessage(R.string.restore_explanation)

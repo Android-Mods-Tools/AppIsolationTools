@@ -26,7 +26,7 @@ class IsolationModel(application: Application) : AndroidViewModel(application) {
 
     fun perform(operation: String = "status") {
         if (state.value?.loading == true || closed) return
-        require(operation in setOf("status", "enable", "disable", "stage-engine", "restore-engine"))
+        require(operation in setOf("status", "enable", "disable", "stage-engine", "restore-engine", "activate-engine"))
         state.value = state.value?.copy(loading = true, error = null) ?: IsolationState(loading = true)
         val apk = getApplication<Application>().applicationInfo.sourceDir
         workers.execute {

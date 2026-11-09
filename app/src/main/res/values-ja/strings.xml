@@ -18,6 +18,9 @@
     <string name="install_engine">エンジンの更新を準備</string>
     <string name="stage_explanation">現在のOnyxZygiskエンジンをバックアップし、対応版への更新を準備します。端末やアプリは再起動しません。更新はシステム側を読み込み直した後に反映されます。</string>
     <string name="stage_confirm">保存して準備する</string>
+    <string name="activate_engine">エンジンを有効化・ソフト再起動</string>
+    <string name="activate_explanation">OnyxZygiskのデーモンとAndroidの実行環境を一緒に読み込み直します。実行中のアプリは終了し、ロック画面へ戻る場合があります。現在のカーネルのRootは維持されます。作業を保存してから実行してください。更新準備だけでは再起動しません。</string>
+    <string name="activate_confirm">有効化してソフト再起動</string>
     <string name="restore_engine">元のエンジンへ戻す</string>
     <string name="restore_explanation">分離をオフにし、保存したエンジンへ戻します。復元した版はシステム側の再読み込み後に反映されます。他のモジュール設定は維持されます。</string>
     <string name="diagnostics_title">現在の状態</string>

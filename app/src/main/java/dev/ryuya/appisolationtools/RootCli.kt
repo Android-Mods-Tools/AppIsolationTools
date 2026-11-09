@@ -29,10 +29,18 @@ object RootCli {
                     require(File(module, "module.prop").readText().lineSequence().any { it in setOf("version=v1.09", "version=v1.09-isolation.1") }) { "OnyxZygisk v1.09 is required" }
                     ensurePrivateRoot()
                     val payload = EnginePayload.fromApk(apk)
-                    installer().stage(payload)
+                    deployment().stage(payload)
                     protectBackups()
                 }
-                "restore-engine" -> locked { updatePolicy(false); installer().restore() }
+                "restore-engine" -> locked {
+                    updatePolicy(false)
+                    deployment().restore(File(root, "runtime/originals/libzygisk.so").isFile)
+                }
+                "activate-engine" -> {
+                    locked { activateEngine() }
+                    println(JSONObject().put("ok", true).put("restartScheduled", true))
+                    return
+                }
                 else -> error("Unknown operation")
             }
             println(snapshot().put("ok", true))
@@ -82,7 +90,12 @@ object RootCli {
         atomicWrite(policy, IsolationPolicy.encode(next).toByteArray()) { Os.chmod(it.path, 0x180); Os.chown(it.path, 0, 0) }
     }
 
-    private fun installer() = EngineFiles(module, root) { staged, destination ->
+    private fun deployment() = EngineDeployment(
+        EngineFiles(module, root, prepare = ::prepareFile),
+        EngineFiles(File("/data/adb/onyxzygisk"), File(root, "runtime"), mapOf("libzygisk.so" to "lib64/libzygisk.so"), ::prepareFile),
+    )
+
+    private fun prepareFile(staged: File, destination: File) {
         val attributes = Os.stat(destination.path)
         Os.chown(staged.path, attributes.st_uid, attributes.st_gid)
         Os.chmod(staged.path, attributes.st_mode and 0x1ff)
@@ -91,6 +104,30 @@ object RootCli {
         val context = selinux.getMethod("getFileContext", String::class.java).invoke(null, destination.path) as? String
         require(!context.isNullOrBlank()) { "Cannot read original SELinux context" }
         check(selinux.getMethod("setFileContext", String::class.java, String::class.java).invoke(null, staged.path, context) == true) { "Cannot preserve SELinux context" }
+    }
+
+    /** Runs only after the explicit soft-restart confirmation, never during staging. */
+    private fun activateEngine() {
+        require(File(root, "installed.properties").isFile && File(root, "runtime/installed.properties").isFile) { "Stage the complete engine update first" }
+        require(!File(root, "engine.pending").exists() && !File(root, "runtime/engine.pending").exists())
+        val daemon = File("/proc").listFiles().orEmpty().filter { it.name.all(Char::isDigit) }.singleOrNull { dir ->
+            runCatching {
+                val args = File(dir, "cmdline").inputStream().use { it.readNBytes(1024) }.toString(Charsets.UTF_8).split('\u0000')
+                args.getOrNull(0)?.substringAfterLast('/') == "zygiskd64" && args.getOrNull(1) == "--workdir" && args.getOrNull(2) == "/data/adb/onyxzygisk"
+            }.getOrDefault(false)
+        }
+        val pid = daemon?.name?.toIntOrNull()
+        require(pid != null && pid > 1) { "Expected OnyxZygisk daemon is not running" }
+        require(Os.readlink("/proc/$pid/exe").removeSuffix(" (deleted)") == File(module, "bin/zygiskd64").path)
+        val moduleHash = sha256(File(module, "lib64/libzygisk.so").readBytes())
+        require(moduleHash == sha256(File("/data/adb/onyxzygisk/lib64/libzygisk.so").readBytes())) { "Runtime loader was not updated" }
+        require(File("/system/bin/setsid").canExecute()) { "Detached reload helper is unavailable" }
+        val script = File(root, "activate.sh")
+        // Trap also starts zygote on error; a bounded stop must precede daemon termination.
+        val commands = EngineActivationPlan.script(pid)
+        atomicWrite(script, commands.toByteArray()) { Os.chmod(it.path, 0x1c0) }
+        ProcessBuilder("/system/bin/setsid", "/system/bin/sh", script.path)
+            .redirectInput(File("/dev/null")).redirectOutput(File(root, "activation.log")).redirectErrorStream(true).start()
     }
 
     private fun protectBackups() {
@@ -127,9 +164,12 @@ object RootCli {
                 observations.put(JSONObject().put("process", name).put("pid", dir.name).put("systemOverlays", overlays ?: JSONObject.NULL))
             }
         }
+        val runtimeStaged = File(root, "runtime/installed.properties").isFile
         return JSONObject().put("package", IsolationPolicy.TARGET).put("installed", targetUid != null)
             .put("enabled", enabled).put("engineStaged", installed.isFile).put("enginePending", File(root, "engine.pending").exists())
             .put("engineReady", daemonLive && runtimeSourceMatches && runtimeText.lineSequence().any { it == "api=1" } && runtimeText.lineSequence().any { it == "strict_namespace=1" })
+            .put("runtimeStaged", runtimeStaged)
+            .put("enginePending", File(root, "engine.pending").exists() || File(root, "runtime/engine.pending").exists())
             .put("processes", observations).put("targetHook", false).put("bypassVerified", false)
     }
 }

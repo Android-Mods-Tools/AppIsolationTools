@@ -49,4 +49,5 @@ class EngineFilesTest {
         assertThrows(IllegalArgumentException::class.java) { files.stage(payload) }
         assertEquals("original-bin/zygiskd64", File(module, "bin/zygiskd64").readText())
     }
+
 }

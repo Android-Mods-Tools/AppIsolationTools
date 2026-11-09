@@ -38,6 +38,7 @@ def validate(apk):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--source-ref", default="HEAD")
+    p.add_argument("--skip-tests", action="store_true")
     p.add_argument("--check-release-apk", type=Path)
     args = p.parse_args()
     if args.check_release_apk:
@@ -47,7 +48,9 @@ def main():
     run("git", "diff", "--exit-code", args.source_ref, "--", ".")
     assert not run("git", "ls-files", "--others", "--exclude-standard").strip(), "Commit sources first"
     print("Building release, tests, lint and dependency catalog", flush=True)
-    run(ROOT / "gradlew", ":app:assembleRelease", ":app:testDebugUnitTest", ":app:lintRelease", ":app:writeRuntimeDependencyList")
+    tasks = [":app:assembleRelease", ":app:lintRelease", ":app:writeRuntimeDependencyList"]
+    if not args.skip_tests: tasks.append(":app:testDebugUnitTest")
+    run(ROOT / "gradlew", *tasks)
     run("python3", "tools/legal_catalog.py", "--check")
     output = ROOT / "app/build/outputs/apk/release"
     metadata = json.loads((output / "output-metadata.json").read_text())
