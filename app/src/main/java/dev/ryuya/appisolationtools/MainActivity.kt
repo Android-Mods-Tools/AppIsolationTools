@@ -97,8 +97,12 @@ class MainActivity : AppCompatActivity() {
     private fun targetPage() {
         val data = state.data
         val hero = card()
-        text(hero, getString(R.string.target_name), com.google.android.material.R.style.TextAppearance_Material3_HeadlineSmall)
-        text(hero, IsolationPolicy.TARGET, com.google.android.material.R.style.TextAppearance_Material3_LabelMedium)
+        val targetLabel = runCatching {
+            packageManager.getApplicationInfo(model.targetPackage, 0).loadLabel(packageManager).toString()
+        }.getOrDefault(model.targetPackage)
+        text(hero, targetLabel, com.google.android.material.R.style.TextAppearance_Material3_HeadlineSmall)
+        text(hero, model.targetPackage, com.google.android.material.R.style.TextAppearance_Material3_LabelMedium)
+        button(hero, R.string.choose_app) { AppPickerDialog.show(this, model::selectPackage) }
         text(hero, getString(when {
             data == null -> R.string.state_root_required
             !data.optBoolean("installed") -> R.string.state_not_installed
@@ -113,7 +117,13 @@ class MainActivity : AppCompatActivity() {
             text = getString(R.string.isolation_toggle)
             isChecked = data?.optBoolean("enabled") == true
             isEnabled = !state.loading && data?.optBoolean("installed") == true
-            setOnCheckedChangeListener { _, checked -> model.perform(if (checked) "enable" else "disable") }
+            setOnCheckedChangeListener { _, checked ->
+                MaterialAlertDialogBuilder(this@MainActivity).setTitle(R.string.apply_target)
+                    .setMessage(getString(R.string.apply_target_detail, targetLabel))
+                    .setNegativeButton(android.R.string.cancel) { _, _ -> render() }
+                    .setOnCancelListener { render() }
+                    .setPositiveButton(R.string.apply_target) { _, _ -> model.perform(if (checked) "enable" else "disable") }.show()
+            }
         })
         text(target, getString(R.string.isolation_detail))
         val engine = card()

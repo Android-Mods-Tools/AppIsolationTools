@@ -6,6 +6,7 @@ data class IsolationRule(val uid: Int, val packageName: String)
 object IsolationPolicy {
     const val HEADER = "app-isolation-v1"
     const val TARGET = "com.ymaghsoft.dktools.deb"
+    val PROTECTED_PACKAGES = setOf("android", "com.android.systemui", "com.sec.android.app.launcher", "dev.ryuya.appisolationtools")
     private val packagePattern = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
 
     fun validPackage(value: String) = value.length <= 200 && packagePattern.matches(value)

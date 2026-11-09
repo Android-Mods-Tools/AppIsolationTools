@@ -4,10 +4,14 @@
     <string name="tab_diagnostics">Diagnostics</string>
     <string name="tab_about">About</string>
     <string name="target_name">DKTools</string>
+    <string name="choose_app">Choose target app</string>
+    <string name="search_apps">Search apps or package names</string>
+    <string name="apply_target">Apply to this app</string>
+    <string name="apply_target_detail">Save this app’s isolation setting and close %1$s. Open it again to apply the change. No soft restart is needed. Other apps keep their own isolation settings.</string>
     <string name="isolation_toggle">Isolate on next launch</string>
     <string name="isolation_detail">Exclude the app and its isolated processes from module loading. The app APK and its checks stay intact. Changes apply to newly started processes.</string>
     <string name="state_root_required">Allow root access to check the current configuration.</string>
-    <string name="state_not_installed">The supported DKTools edition is not installed.</string>
+    <string name="state_not_installed">The selected app is not installed.</string>
     <string name="state_repair">An engine update was interrupted. Restore the previous engine before continuing.</string>
     <string name="state_restart_pending">Engine update staged. It will load when the system engine is reloaded.</string>
     <string name="state_engine_required">The compatible system engine has not loaded.</string>

@@ -14,11 +14,14 @@ object RootCli {
     private val root = File("/data/adb/app-isolation-tools")
     private val module = File("/data/adb/modules/onyxzygisk")
     private val policy = File(root, "policy.v1")
+    private var targetPackage = IsolationPolicy.TARGET
 
     @JvmStatic fun main(args: Array<String>) {
         try {
             require(Process.myUid() == 0) { "Root is required" }
-            require(args.size == 2)
+            require(args.size in 2..3)
+            targetPackage = args.getOrNull(2) ?: IsolationPolicy.TARGET
+            require(IsolationPolicy.validPackage(targetPackage) && targetPackage !in IsolationPolicy.PROTECTED_PACKAGES) { "Unsupported target package" }
             val apk = File(args[0])
             require(apk.isFile && apk.name.endsWith(".apk"))
             when (args[1]) {
@@ -62,9 +65,9 @@ object RootCli {
     }
 
     private fun uid(): Int? {
-        val text = command("/system/bin/cmd", "package", "list", "packages", "--user", "0", "-U", IsolationPolicy.TARGET)
+        val text = command("/system/bin/cmd", "package", "list", "packages", "--user", "0", "-U", targetPackage)
         return text.lineSequence().mapNotNull { line ->
-            Regex("package:${Regex.escape(IsolationPolicy.TARGET)} uid:([0-9]+)").matchEntire(line.trim())?.groupValues?.get(1)?.toIntOrNull()
+            Regex("package:${Regex.escape(targetPackage)} uid:([0-9]+)").matchEntire(line.trim())?.groupValues?.get(1)?.toIntOrNull()
         }.singleOrNull()
     }
 
@@ -85,9 +88,18 @@ object RootCli {
     private fun updatePolicy(enabled: Boolean) {
         ensurePrivateRoot()
         val rules = if (policy.exists()) IsolationPolicy.decode(readBounded(policy, 8192)) else emptyList()
-        val remaining = rules.filterNot { it.packageName == IsolationPolicy.TARGET }
-        val next = if (enabled) remaining + IsolationRule(requireNotNull(uid()) { "Target app is not installed" }, IsolationPolicy.TARGET) else remaining
-        atomicWrite(policy, IsolationPolicy.encode(next).toByteArray()) { Os.chmod(it.path, 0x180); Os.chown(it.path, 0, 0) }
+        val remaining = rules.filterNot { it.packageName == targetPackage }
+        val next = if (enabled) remaining + IsolationRule(requireNotNull(uid()) { "Target app is not installed" }, targetPackage) else remaining
+        fun save(values: List<IsolationRule>) {
+            atomicWrite(policy, IsolationPolicy.encode(values).toByteArray()) { Os.chmod(it.path, 0x180); Os.chown(it.path, 0, 0) }
+        }
+        save(next)
+        try {
+            command("/system/bin/am", "force-stop", "--user", "0", targetPackage)
+        } catch (failure: Exception) {
+            save(rules)
+            throw failure
+        }
     }
 
     private fun deployment() = EngineDeployment(
@@ -150,11 +162,11 @@ object RootCli {
         val boot = File("/proc/sys/kernel/random/boot_id").readText().trim()
         val daemonLive = daemonPid != null && runtimeText.lineSequence().any { it == "boot=$boot" }
             && File("/proc/$daemonPid/comm").run { isFile && readText().contains("zygiskd") }
-        val enabled = rules.any { it.packageName == IsolationPolicy.TARGET && it.uid == targetUid }
+        val enabled = rules.any { it.packageName == targetPackage && it.uid == targetUid }
         val observations = JSONArray()
         File("/proc").listFiles().orEmpty().filter { it.name.all(Char::isDigit) }.forEach { dir ->
             val name = runCatching { File(dir, "cmdline").inputStream().use { it.readNBytes(512) }.toString(Charsets.UTF_8).substringBefore('\u0000') }.getOrNull()
-            if (name == IsolationPolicy.TARGET || name?.startsWith(IsolationPolicy.TARGET + ":") == true) {
+            if (name == targetPackage || name?.startsWith(targetPackage + ":") == true) {
                 val mounts = runCatching { readBounded(File(dir, "mountinfo"), 1048576) }.getOrNull()
                 val overlays = mounts?.lineSequence()?.count { line ->
                     val fields = line.split(' ')
@@ -165,7 +177,7 @@ object RootCli {
             }
         }
         val runtimeStaged = File(root, "runtime/installed.properties").isFile
-        return JSONObject().put("package", IsolationPolicy.TARGET).put("installed", targetUid != null)
+        return JSONObject().put("package", targetPackage).put("installed", targetUid != null)
             .put("enabled", enabled).put("engineStaged", installed.isFile).put("enginePending", File(root, "engine.pending").exists())
             .put("engineReady", daemonLive && runtimeSourceMatches && runtimeText.lineSequence().any { it == "api=1" } && runtimeText.lineSequence().any { it == "strict_namespace=1" })
             .put("runtimeStaged", runtimeStaged)

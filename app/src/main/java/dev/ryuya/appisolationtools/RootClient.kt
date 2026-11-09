@@ -15,6 +15,18 @@ data class IsolationState(val loading: Boolean = false, val data: JSONObject? = 
 
 class IsolationModel(application: Application) : AndroidViewModel(application) {
     val state = MutableLiveData(IsolationState())
+    private val preferences = application.getSharedPreferences("targets", android.content.Context.MODE_PRIVATE)
+    var targetPackage: String = preferences.getString("selected", IsolationPolicy.TARGET) ?: IsolationPolicy.TARGET
+        private set
+
+    fun selectPackage(packageName: String) {
+        require(IsolationPolicy.validPackage(packageName) && packageName !in IsolationPolicy.PROTECTED_PACKAGES)
+        if (state.value?.loading == true) return
+        targetPackage = packageName
+        preferences.edit().putString("selected", packageName).apply()
+        state.value = IsolationState()
+        perform()
+    }
     private val workers = ThreadPoolExecutor(0, 1, 1, TimeUnit.SECONDS, LinkedBlockingQueue())
     private val watchdog = ScheduledThreadPoolExecutor(1).apply {
         setKeepAliveTime(1, TimeUnit.SECONDS)
@@ -29,9 +41,10 @@ class IsolationModel(application: Application) : AndroidViewModel(application) {
         require(operation in setOf("status", "enable", "disable", "stage-engine", "restore-engine", "activate-engine"))
         state.value = state.value?.copy(loading = true, error = null) ?: IsolationState(loading = true)
         val apk = getApplication<Application>().applicationInfo.sourceDir
+        val selectedTarget = targetPackage
         workers.execute {
             val next = runCatching {
-                val command = "CLASSPATH=${shellQuote(apk)} /system/bin/app_process /system/bin dev.ryuya.appisolationtools.RootCli ${shellQuote(apk)} $operation"
+                val command = "CLASSPATH=${shellQuote(apk)} /system/bin/app_process /system/bin dev.ryuya.appisolationtools.RootCli ${shellQuote(apk)} $operation ${shellQuote(selectedTarget)}"
                 val process = synchronized(current) {
                     check(!closed)
                     ProcessBuilder("su", "-c", command).redirectErrorStream(true).start().also(current::set)
