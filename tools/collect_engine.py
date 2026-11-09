@@ -34,7 +34,7 @@ def main():
         shutil.copy2(path, output / "arm64-v8a" / name)
         properties.append("sha256." + name + "=" + hashlib.sha256(data).hexdigest())
     (output / "engine.properties").write_text("\n".join(properties) + "\n")
-    (ROOT / "engine-source.json").write_text(json.dumps({"repository": "../OnyxZygisk", "commit": source, "api": 1, "upstreamRepository": "https://github.com/OnyxZygisk/OnyxZygisk", "upstream": "820b68b31527c41d5decf4a47765167ebe795dc8"}, indent=2) + "\n")
+    (ROOT / "engine-source.json").write_text(json.dumps({"repository": "https://github.com/ryuya0124/app-isolation-engine", "commit": source, "api": 1, "upstreamRepository": "https://github.com/OnyxZygisk/OnyxZygisk", "upstream": "820b68b31527c41d5decf4a47765167ebe795dc8"}, indent=2) + "\n")
     print("Imported verified ARM64 engine from " + source)
 
 if __name__ == "__main__":

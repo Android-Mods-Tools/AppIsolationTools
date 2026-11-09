@@ -38,3 +38,14 @@ JDK 21、Android SDK 37、Onyx側のNDK 27.2.12479018、固定したRust 1.90.0�
 エンジンは対応ソースをビルドし、`python3 tools/collect_engine.py --engine ../OnyxZygisk`で取り込む。取り込みはコミット済みソースだけを受け付ける。エミュレーターはAPI 36/37を別ポート・read-only/no-snapshot/no-audioで使い、実機の画面操作と混同しない。
 
 Rootのマウント切り替えや警告回避について、ビルド・純粋関数のテストだけで実機成功とは記録しない。
+
+## Privateチェックアウト
+
+```sh
+gh repo clone ryuya0124/app-isolation-tools AppIsolationTools
+gh repo clone ryuya0124/app-isolation-engine OnyxZygisk
+```
+
+エンジンは`engine-source.json`のコミットへチェックアウトし、サブモジュールを初期化してビルドします。ローカルのフォルダ名は既存のビルド手順に合わせます。
+
+対象アプリの切り替えはRootCliの第3引数へパッケージ名を渡します。`enable`/`disable`は設定を原子的に保存し、対象アプリだけを終了して次回起動へ反映します。
