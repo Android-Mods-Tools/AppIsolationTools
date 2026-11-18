@@ -52,3 +52,5 @@ Author: ryuya0124
 - 対応エンジン: [ryuya0124/app-isolation-engine](https://github.com/ryuya0124/app-isolation-engine)（Private）
 
 署名済みAPKと対応ソースは管理アプリのPrivate Releaseから取得できます。アクセス権が必要です。署名鍵・パスワード・対象アプリのAPK・個人ログはリポジトリに含めません。
+
+[Build environment / ビルド環境](docs/build-environment.md)

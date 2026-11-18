@@ -33,7 +33,7 @@ CLASSPATH=/path/to/installed/base.apk app_process /system/bin \
 
 ## ビルド・試験
 
-JDK 21、Android SDK 37、Onyx側のNDK 27.2.12479018、固定したRust 1.90.0とcargo-ndk 4.1.2が必要。管理アプリは`./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease`。依存ライセンスは`writeRuntimeDependencyList`と`tools/legal_catalog.py`で照合する。
+JDK 27、Android SDK 37、Onyx側のNDK 27.2.12479018、固定したRust 1.90.0とcargo-ndk 4.1.2が必要。管理アプリは`./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease`。依存ライセンスは`writeRuntimeDependencyList`と`tools/legal_catalog.py`で照合する。
 
 エンジンは対応ソースをビルドし、`python3 tools/collect_engine.py --engine ../OnyxZygisk`で取り込む。取り込みはコミット済みソースだけを受け付ける。エミュレーターはAPI 36/37を別ポート・read-only/no-snapshot/no-audioで使い、実機の画面操作と混同しない。
 
@@ -49,3 +49,5 @@ gh repo clone ryuya0124/app-isolation-engine OnyxZygisk
 エンジンは`engine-source.json`のコミットへチェックアウトし、サブモジュールを初期化してビルドします。ローカルのフォルダ名は既存のビルド手順に合わせます。
 
 対象アプリの切り替えはRootCliの第3引数へパッケージ名を渡します。`enable`/`disable`は設定を原子的に保存し、対象アプリだけを終了して次回起動へ反映します。
+
+[Build environment / ビルド環境](build-environment.md)

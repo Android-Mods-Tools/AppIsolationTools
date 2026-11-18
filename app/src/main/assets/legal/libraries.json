@@ -7,6 +7,27 @@
     "asset": "legal/PROJECT-AGPL-3.0.txt"
   },
   {
+    "id": "onyx-engine",
+    "title": "OnyxZygisk and native engine dependencies",
+    "version": "v1.09-isolation.1",
+    "license": "AGPL-3.0 and component licenses",
+    "asset": "legal/ONYX-NOTICE.txt"
+  },
+  {
+    "id": "native-notices",
+    "title": "Native dependency notices",
+    "version": "",
+    "license": "Component licenses",
+    "asset": "legal/NATIVE-NOTICES.txt"
+  },
+  {
+    "id": "notices",
+    "title": "Third-party notices",
+    "version": "",
+    "license": "Bundled notices",
+    "asset": "legal/THIRD-PARTY-NOTICES.txt"
+  },
+  {
     "id": "androidx.activity:activity",
     "title": "activity",
     "version": "1.8.0",
@@ -409,10 +430,10 @@
   {
     "id": "org.jetbrains.kotlin:kotlin-stdlib",
     "title": "kotlin-stdlib",
-    "version": "2.2.10",
+    "version": "2.4.21",
     "license": "Apache License 2.0",
-    "asset": "legal/APACHE-2.0.txt",
-    "notice": "org.jetbrains.kotlin:kotlin-stdlib:2.2.10\nCopyright belongs to the respective authors. See the bundled third-party notices."
+    "asset": "legal/KOTLIN-2.4.21.txt",
+    "notice": "org.jetbrains.kotlin:kotlin-stdlib:2.4.21\nCopyright belongs to the respective authors. See the bundled third-party notices."
   },
   {
     "id": "org.jetbrains.kotlinx:kotlinx-coroutines-android",
@@ -445,26 +466,5 @@
     "license": "Apache License 2.0",
     "asset": "legal/APACHE-2.0.txt",
     "notice": "org.jspecify:jspecify:1.0.0\nCopyright belongs to the respective authors. See the bundled third-party notices."
-  },
-  {
-    "id": "onyx-engine",
-    "title": "OnyxZygisk and native engine dependencies",
-    "version": "v1.09-isolation.1",
-    "license": "AGPL-3.0 and component licenses",
-    "asset": "legal/ONYX-NOTICE.txt"
-  },
-  {
-    "id": "native-notices",
-    "title": "Native dependency notices",
-    "version": "",
-    "license": "Component licenses",
-    "asset": "legal/NATIVE-NOTICES.txt"
-  },
-  {
-    "id": "notices",
-    "title": "Third-party notices",
-    "version": "",
-    "license": "Bundled notices",
-    "asset": "legal/THIRD-PARTY-NOTICES.txt"
   }
 ]
