@@ -79,7 +79,8 @@ def main():
     run("git", "archive", "--format=zip", "--prefix=AppIsolationTools/", "--output=" + str(source), args.source_ref)
     engine = ROOT.parent / "OnyxZygisk"
     pin = json.loads((ROOT / "engine-source.json").read_text())
-    assert run("git", "-C", engine, "rev-parse", "HEAD").strip() == pin["commit"]
+    # Archive the pinned engine revision even when its working checkout has advanced.
+    run("git", "-C", engine, "cat-file", "-e", pin["commit"] + "^{commit}")
     assert not run("git", "-C", engine, "status", "--porcelain").strip()
     with zipfile.ZipFile(source, "a", compression=zipfile.ZIP_DEFLATED) as archive:
         def add_repository(folder, prefix, ref):
@@ -90,7 +91,10 @@ def main():
                         archive.writestr(prefix + name, nested.read(name))
         add_repository(engine, "OnyxZygisk/", pin["commit"])
         submodule = engine / "loader/src/external/csoloader"
-        commit = run("git", "-C", submodule, "rev-parse", "HEAD").strip()
+        gitlink = run("git", "-C", engine, "ls-tree", pin["commit"], "--", "loader/src/external/csoloader").split()
+        assert gitlink[:2] == ["160000", "commit"], "Expected pinned loader submodule"
+        commit = gitlink[2]
+        run("git", "-C", submodule, "cat-file", "-e", commit + "^{commit}")
         add_repository(submodule, "OnyxZygisk/loader/src/external/csoloader/", commit)
     sums = dist / f"SHA256SUMS-{version}.txt"
     sums.write_text("".join(hashlib.sha256(f.read_bytes()).hexdigest() + "  " + f.name + "\n" for f in [apk, source, proof]))
