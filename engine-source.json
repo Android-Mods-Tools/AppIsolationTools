@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/ryuya0124/app-isolation-engine",
-  "commit": "67567b990e7a94fbaa2e8900073e0c4f01465128",
+  "commit": "03e0de4841dafd8d1089579a6de9799d91329424",
   "api": 1,
   "upstreamRepository": "https://github.com/OnyxZygisk/OnyxZygisk",
   "upstream": "820b68b31527c41d5decf4a47765167ebe795dc8"

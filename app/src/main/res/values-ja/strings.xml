@@ -13,6 +13,8 @@
     <string name="state_root_required">Rootを許可すると、現在の設定を確認できます。</string>
     <string name="state_not_installed">選択したアプリがインストールされていません。</string>
     <string name="state_repair">エンジンの更新が中断されています。元のエンジンへ復元してください。</string>
+    <string name="state_auto_staging">内蔵エンジンの最新版を自動で配備しています…</string>
+    <string name="state_engine_outdated">アプリ内蔵のエンジンが更新されています。更新を準備してソフト再起動すると反映されます。</string>
     <string name="state_restart_pending">エンジンの更新を準備済みです。システム側の再読み込み後に反映されます。</string>
     <string name="state_engine_required">対応するシステム側エンジンが、まだ読み込まれていません。</string>
     <string name="state_configured">分離を設定済みです。対象アプリを起動して結果を確認してください。</string>
@@ -20,6 +22,10 @@
     <string name="engine_title">システム側エンジン</string>
     <string name="engine_detail">RootとOnyxZygisk v1.09が必要です。対象アプリへのモジュール読み込みを省略し、専用のマウント環境を使用します。</string>
     <string name="install_engine">エンジンの更新を準備</string>
+    <string name="update_engine">内蔵エンジンを更新準備</string>
+    <string name="auto_staged_title">内蔵エンジンを更新準備しました</string>
+    <string name="auto_staged_message">アプリ内蔵の最新エンジン（%1$s）を配備しました。反映するにはシステム側の再読み込み（ソフト再起動）が必要です。</string>
+    <string name="later">あとで</string>
     <string name="stage_explanation">現在のOnyxZygiskエンジンをバックアップし、対応版への更新を準備します。端末やアプリは再起動しません。更新はシステム側を読み込み直した後に反映されます。</string>
     <string name="stage_confirm">保存して準備する</string>
     <string name="activate_engine">エンジンを有効化・ソフト再起動</string>
@@ -30,6 +36,8 @@
     <string name="diagnostics_title">現在の状態</string>
     <string name="diagnostics_detail">確認操作をしたときだけ診断します。常駐サービスや対象アプリの自動起動は行いません。</string>
     <string name="engine_loaded">対応エンジンの読み込み</string>
+    <string name="bundled_source">内蔵エンジン版：%1$s</string>
+    <string name="staged_source">配備済みエンジン版：%1$s</string>
     <string name="policy_enabled">分離の設定</string>
     <string name="yes">済み</string>
     <string name="no">未完了</string>

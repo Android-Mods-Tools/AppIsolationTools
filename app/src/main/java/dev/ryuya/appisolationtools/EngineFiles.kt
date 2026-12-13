@@ -12,13 +12,29 @@ import java.util.zip.ZipFile
 internal fun sha256(bytes: ByteArray): String =
     MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
-internal fun readBounded(file: File, limit: Int = 131072): String {
+internal fun readBounded(file: File, limit: Int = 131072): String =
+    readBoundedBytes(file, limit).toString(Charsets.UTF_8)
+
+private fun readBoundedBytes(file: File, limit: Int): ByteArray {
     require(file.length() <= limit) { "File exceeds read limit" }
     return file.inputStream().use { input ->
         val bytes = input.readNBytes(limit + 1)
         require(bytes.size <= limit) { "File changed beyond read limit" }
-        bytes.toString(Charsets.UTF_8)
+        bytes
     }
+}
+
+private const val MAX_ENGINE_BYTES = 16 * 1024 * 1024
+
+internal fun readEngineBinary(file: File): ByteArray {
+    require(file.isFile && !Files.isSymbolicLink(file.toPath())) { "Invalid engine binary" }
+    return readBoundedBytes(file, MAX_ENGINE_BYTES)
+}
+
+internal fun readEngineProperties(file: File): Properties? {
+    if (Files.notExists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) return null
+    require(file.isFile && !Files.isSymbolicLink(file.toPath())) { "Invalid engine metadata file" }
+    return Properties().apply { load(readBounded(file, 4096).reader()) }
 }
 
 internal fun atomicWrite(file: File, bytes: ByteArray, prepare: (File) -> Unit = {}) {
@@ -37,26 +53,96 @@ internal object ProcessHandleCompat {
     fun pid(): String = File("/proc/self").canonicalFile.name.filter { it.isDigit() }.ifEmpty { "self" }
 }
 
+internal data class EngineManifest(val source: String, val hashes: Map<String, String>) {
+    companion object {
+        fun fromApk(apk: File): EngineManifest = ZipFile(apk).use { fromZip(it) }
+
+        fun fromZip(zip: ZipFile): EngineManifest {
+            val manifestEntry = requireNotNull(zip.getEntry("assets/engine/engine.properties")) { "Engine payload is absent" }
+            require(manifestEntry.size in 1..4096)
+            val bytes = zip.getInputStream(manifestEntry).use { it.readNBytes(4097) }
+            require(bytes.size.toLong() == manifestEntry.size) { "Invalid engine metadata size" }
+            val props = Properties().apply { load(bytes.inputStream()) }
+            require(props.getProperty("api") == "1" && props.getProperty("abi") == "arm64-v8a")
+            val source = requireNotNull(props.getProperty("source"))
+            require(Regex("[0-9a-f]{40}").matches(source))
+            val hashes = EnginePayload.destinations.keys.associateWith { name ->
+                val hash = requireNotNull(props.getProperty("sha256.$name"))
+                require(Regex("[0-9a-f]{64}").matches(hash)) { "Invalid engine checksum" }
+                hash
+            }
+            return EngineManifest(source, hashes)
+        }
+    }
+}
+
+internal data class EngineUpdateState(
+    val previouslyStaged: Boolean,
+    val moduleMatchesBundled: Boolean,
+    val runtimeMatchesBundled: Boolean,
+    val engineOutdated: Boolean,
+    val runningMatchesBundled: Boolean,
+    val engineActivationNeeded: Boolean,
+    val canAutoStage: Boolean,
+    val bundledSource: String,
+    val stagedSource: String,
+) {
+    val engineStaged get() = moduleMatchesBundled
+    val runtimeStaged get() = runtimeMatchesBundled
+    val engineReady get() = runningMatchesBundled && engineStaged && runtimeStaged
+
+    companion object {
+        fun evaluate(
+            bundled: EngineManifest,
+            moduleInstalled: Properties?,
+            runtimeInstalled: Properties?,
+            runtimeStatusText: String,
+            daemonLive: Boolean,
+            enginePending: Boolean,
+            onyxSupported: Boolean,
+        ): EngineUpdateState {
+            fun matches(installed: Properties?, names: Collection<String>): Boolean =
+                installed?.getProperty("api") == "1" && installed.getProperty("source") == bundled.source &&
+                    names.all { installed.getProperty("sha256.$it") == bundled.hashes.getValue(it) }
+
+            val moduleMatches = matches(moduleInstalled, EnginePayload.destinations.keys)
+            val runtimeMatches = matches(runtimeInstalled, listOf("libzygisk.so"))
+            val previouslyStaged = moduleInstalled != null
+            val outdated = !enginePending && previouslyStaged && (!moduleMatches || !runtimeMatches)
+            val source = bundled.source.take(7)
+            val lines = runtimeStatusText.lineSequence()
+            val running = daemonLive && lines.any { it.startsWith("version=") && it.contains(source) } &&
+                lines.any { it == "api=1" } && lines.any { it == "strict_namespace=1" }
+            return EngineUpdateState(
+                previouslyStaged = previouslyStaged,
+                moduleMatchesBundled = moduleMatches,
+                runtimeMatchesBundled = runtimeMatches,
+                engineOutdated = outdated,
+                runningMatchesBundled = running,
+                engineActivationNeeded = !enginePending && moduleMatches && runtimeMatches && !running,
+                canAutoStage = outdated && onyxSupported,
+                bundledSource = source,
+                stagedSource = moduleInstalled?.getProperty("source").orEmpty().take(7),
+            )
+        }
+    }
+}
+
 internal data class EnginePayload(val source: String, val files: Map<String, ByteArray>) {
     companion object {
         val destinations = linkedMapOf("libzygisk.so" to "lib64/libzygisk.so", "zygiskd64" to "bin/zygiskd64")
 
         fun fromApk(apk: File): EnginePayload = ZipFile(apk).use { zip ->
-            val manifestEntry = requireNotNull(zip.getEntry("assets/engine/engine.properties")) { "Engine payload is absent" }
-            require(manifestEntry.size in 1..4096)
-            val props = Properties().apply { zip.getInputStream(manifestEntry).use { load(it) } }
-            require(props.getProperty("api") == "1" && props.getProperty("abi") == "arm64-v8a")
-            val source = requireNotNull(props.getProperty("source"))
-            require(Regex("[0-9a-f]{40}").matches(source))
+            val manifest = EngineManifest.fromZip(zip)
             val files = destinations.keys.associateWith { name ->
                 val entry = requireNotNull(zip.getEntry("assets/engine/arm64-v8a/$name"))
-                require(entry.size in 1..16777216)
-                val data = zip.getInputStream(entry).use { it.readNBytes(16777217) }
-                require(data.size.toLong() == entry.size && sha256(data) == props.getProperty("sha256.$name")) { "Engine checksum mismatch" }
+                require(entry.size in 1..MAX_ENGINE_BYTES)
+                val data = zip.getInputStream(entry).use { it.readNBytes(MAX_ENGINE_BYTES + 1) }
+                require(data.size.toLong() == entry.size && sha256(data) == manifest.hashes.getValue(name)) { "Engine checksum mismatch" }
                 require(data.take(4) == listOf<Byte>(0x7f, 0x45, 0x4c, 0x46)) { "Engine is not an ELF image" }
                 data
             }
-            EnginePayload(source, files)
+            EnginePayload(manifest.source, files)
         }
     }
 }
@@ -77,25 +163,42 @@ internal class EngineFiles(
         require(destination.canonicalPath.startsWith(module.canonicalPath + File.separator))
     }
 
-    fun stage(payload: EnginePayload) {
-        require(!journal.exists()) { "Unfinished engine transaction: restore first" }
+    fun checkStage(payload: EnginePayload, automatic: Boolean, previousLoader: String? = null): Properties? {
+        require(Files.notExists(journal.toPath(), LinkOption.NOFOLLOW_LINKS)) { "Unfinished engine transaction: restore first" }
         require(payload.files.keys == destinations.keys)
-        val properties = Properties().apply {
-            if (installed.exists()) installed.inputStream().use { load(it) }
-        }
+        val properties = readEngineProperties(installed)
         destinations.forEach { (name, relative) ->
             val target = File(module, relative)
             existing(target)
             val backup = File(backups, name)
-            if (backup.exists()) {
-                val digest = sha256(target.readBytes())
-                require(digest == sha256(backup.readBytes()) || digest == properties.getProperty("sha256.$name")) { "Onyx changed outside this app; refusing to overwrite" }
+            val hasBackup = !Files.notExists(backup.toPath(), LinkOption.NOFOLLOW_LINKS)
+            if (hasBackup || properties != null) {
+                require(backup.isFile && !Files.isSymbolicLink(backup.toPath()) && backup.length() in 1..MAX_ENGINE_BYTES) {
+                    "Complete backup is required"
+                }
+            }
+            if (automatic || hasBackup) {
+                val digest = sha256(readEngineBinary(target))
+                // 旧版に実行用の配備記録がない場合は、モジュールに記録されたローダーと照合する。
+                val expected = if (properties == null && name == "libzygisk.so") {
+                    previousLoader
+                } else {
+                    properties?.getProperty("sha256.$name")
+                }
+                require(digest == expected || (!automatic && digest == sha256(readEngineBinary(backup)))) {
+                    "Onyx changed outside this app; refusing to overwrite"
+                }
             }
         }
+        return properties
+    }
+
+    fun stage(payload: EnginePayload, automatic: Boolean = false, previousLoader: String? = null) {
+        checkStage(payload, automatic, previousLoader)
         require(backups.mkdirs() || backups.isDirectory)
         destinations.forEach { (name, relative) ->
             val backup = File(backups, name)
-            if (!backup.exists()) atomicWrite(backup, File(module, relative).readBytes())
+            if (!backup.exists()) atomicWrite(backup, readEngineBinary(File(module, relative)))
         }
         val pendingState = payload.files.entries.joinToString("") { "sha256.${it.key}=${sha256(it.value)}\n" }
         atomicWrite(journal, pendingState.toByteArray())
@@ -115,21 +218,19 @@ internal class EngineFiles(
 
     fun restore() {
         require(destinations.keys.all { File(backups, it).isFile }) { "Complete backup is required" }
-        val accepted = listOf(installed, journal).filter { it.isFile }.map { file ->
-            Properties().apply { file.inputStream().use { load(it) } }
-        }
+        val accepted = listOfNotNull(readEngineProperties(installed), readEngineProperties(journal))
         destinations.forEach { (name, relative) ->
             val target = File(module, relative)
             existing(target)
-            val digest = sha256(target.readBytes())
-            require(digest == sha256(File(backups, name).readBytes()) || accepted.any { it.getProperty("sha256.$name") == digest }) {
+            val digest = sha256(readEngineBinary(target))
+            require(digest == sha256(readEngineBinary(File(backups, name))) || accepted.any { it.getProperty("sha256.$name") == digest }) {
                 "Onyx changed outside this app; refusing to restore over it"
             }
         }
         destinations.forEach { (name, relative) ->
             val target = File(module, relative)
             existing(target)
-            atomicWrite(target, File(backups, name).readBytes()) { prepare(it, target) }
+            atomicWrite(target, readEngineBinary(File(backups, name))) { prepare(it, target) }
         }
         installed.delete()
         journal.delete()

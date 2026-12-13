@@ -52,7 +52,17 @@ class MainActivity : AppCompatActivity() {
         body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(20), dp(20), dp(28)) }
         root.addView(ScrollView(this).apply { isFillViewport = true; addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f))
         model = ViewModelProvider(this)[IsolationModel::class.java]
-        model.state.observe(this) { value -> state = value; render() }
+        model.state.observe(this) { value ->
+            state = value
+            render()
+            if (value.autoStaged && value.data?.optBoolean("engineActivationNeeded") == true) {
+                model.consumeAutoStagedNotice()
+                MaterialAlertDialogBuilder(this).setTitle(R.string.auto_staged_title)
+                    .setMessage(getString(R.string.auto_staged_message, value.data.optString("bundledSource")))
+                    .setNegativeButton(R.string.later, null)
+                    .setPositiveButton(R.string.activate_engine) { _, _ -> confirmActivation() }.show()
+            }
+        }
         tabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) { selectedPage = tab.position; render() }
             override fun onTabUnselected(tab: TabLayout.Tab) = Unit
@@ -94,6 +104,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun confirmActivation() {
+        MaterialAlertDialogBuilder(this).setTitle(R.string.activate_engine).setMessage(R.string.activate_explanation)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.activate_confirm) { _, _ -> model.perform("activate-engine") }.show()
+    }
+
     private fun targetPage() {
         val data = state.data
         val hero = card()
@@ -105,14 +121,16 @@ class MainActivity : AppCompatActivity() {
         button(hero, R.string.choose_app) { AppPickerDialog.show(this, model::selectPackage) }
         text(hero, getString(when {
             data == null -> R.string.state_root_required
-            !data.optBoolean("installed") -> R.string.state_not_installed
             data.optBoolean("enginePending") -> R.string.state_repair
-            !data.optBoolean("engineReady") && data.optBoolean("engineStaged") -> R.string.state_restart_pending
+            state.autoStaging -> R.string.state_auto_staging
+            data.optBoolean("engineOutdated") -> R.string.state_engine_outdated
+            data.optBoolean("engineActivationNeeded") -> R.string.state_restart_pending
             !data.optBoolean("engineReady") -> R.string.state_engine_required
             data.optBoolean("enabled") -> R.string.state_configured
             else -> R.string.state_off
         }))
         val target = card()
+        if (data != null && !data.optBoolean("installed")) text(target, getString(R.string.state_not_installed))
         target.addView(MaterialSwitch(this).apply {
             text = getString(R.string.isolation_toggle)
             isChecked = data?.optBoolean("enabled") == true
@@ -129,18 +147,20 @@ class MainActivity : AppCompatActivity() {
         val engine = card()
         text(engine, getString(R.string.engine_title), com.google.android.material.R.style.TextAppearance_Material3_TitleMedium)
         text(engine, getString(R.string.engine_detail))
-        button(engine, R.string.install_engine) {
-            MaterialAlertDialogBuilder(this).setTitle(R.string.install_engine).setMessage(R.string.stage_explanation)
-                .setNegativeButton(android.R.string.cancel, null).setPositiveButton(R.string.stage_confirm) { _, _ -> model.perform("stage-engine") }.show()
-        }
-        if (data?.optBoolean("engineStaged") == true && data.optBoolean("runtimeStaged") && !data.optBoolean("enginePending")) {
-            button(engine, R.string.activate_engine) {
-                MaterialAlertDialogBuilder(this).setTitle(R.string.activate_engine).setMessage(R.string.activate_explanation)
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(R.string.activate_confirm) { _, _ -> model.perform("activate-engine") }.show()
+        val pending = data?.optBoolean("enginePending") == true
+        val staged = data?.optBoolean("engineStaged") == true
+        val outdated = data?.optBoolean("engineOutdated") == true
+        if (!pending && (outdated || !staged)) {
+            val title = if (outdated) R.string.update_engine else R.string.install_engine
+            button(engine, title) {
+                MaterialAlertDialogBuilder(this).setTitle(title).setMessage(R.string.stage_explanation)
+                    .setNegativeButton(android.R.string.cancel, null).setPositiveButton(R.string.stage_confirm) { _, _ -> model.perform("stage-engine") }.show()
             }
         }
-        if (data?.optBoolean("engineStaged") == true || data?.optBoolean("enginePending") == true) {
+        if (!pending && staged && data.optBoolean("runtimeStaged")) {
+            button(engine, R.string.activate_engine, ::confirmActivation)
+        }
+        if (data?.optBoolean("enginePreviouslyStaged") == true || staged || pending) {
             button(engine, R.string.restore_engine) {
                 MaterialAlertDialogBuilder(this).setTitle(R.string.restore_engine).setMessage(R.string.restore_explanation)
                     .setNegativeButton(android.R.string.cancel, null).setPositiveButton(R.string.restore_engine) { _, _ -> model.perform("restore-engine") }.show()
@@ -154,6 +174,8 @@ class MainActivity : AppCompatActivity() {
         text(box, getString(R.string.diagnostics_detail))
         val data = state.data
         if (data != null) {
+            text(box, getString(R.string.bundled_source, data.optString("bundledSource").ifBlank { "—" }))
+            text(box, getString(R.string.staged_source, data.optString("stagedSource").ifBlank { "—" }))
             for ((label, key) in listOf(R.string.engine_loaded to "engineReady", R.string.policy_enabled to "enabled")) {
                 text(box, getString(label) + ": " + getString(if (data.optBoolean(key)) R.string.yes else R.string.no))
             }

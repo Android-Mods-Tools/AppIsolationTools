@@ -13,6 +13,8 @@
     <string name="state_root_required">Allow root access to check the current configuration.</string>
     <string name="state_not_installed">The selected app is not installed.</string>
     <string name="state_repair">An engine update was interrupted. Restore the previous engine before continuing.</string>
+    <string name="state_auto_staging">Automatically staging the latest bundled engine…</string>
+    <string name="state_engine_outdated">A bundled engine update is available. Prepare the update and perform a soft restart to apply it.</string>
     <string name="state_restart_pending">Engine update staged. It will load when the system engine is reloaded.</string>
     <string name="state_engine_required">The compatible system engine has not loaded.</string>
     <string name="state_configured">Isolation is configured. Launch the target app to verify the result.</string>
@@ -20,6 +22,10 @@
     <string name="engine_title">System engine</string>
     <string name="engine_detail">Requires root and OnyxZygisk v1.09. The engine skips selected apps when loading modules and provides a separate mount environment.</string>
     <string name="install_engine">Stage engine update</string>
+    <string name="update_engine">Prepare engine update</string>
+    <string name="auto_staged_title">Updated engine staged</string>
+    <string name="auto_staged_message">The latest bundled engine (%1$s) has been staged. Reload Android (soft restart) to apply it.</string>
+    <string name="later">Later</string>
     <string name="stage_explanation">Back up the current OnyxZygisk engine and stage the compatible version. This does not restart the device or any app. The update takes effect when the system engine is reloaded.</string>
     <string name="stage_confirm">Back up and stage</string>
     <string name="activate_engine">Activate engine · Soft restart</string>
@@ -30,6 +36,8 @@
     <string name="diagnostics_title">Current configuration</string>
     <string name="diagnostics_detail">Checks run only when requested. This app does not keep a service running or launch the target app.</string>
     <string name="engine_loaded">Compatible engine loaded</string>
+    <string name="bundled_source">Bundled engine version: %1$s</string>
+    <string name="staged_source">Staged engine version: %1$s</string>
     <string name="policy_enabled">Isolation configured</string>
     <string name="yes">Yes</string>
     <string name="no">No</string>

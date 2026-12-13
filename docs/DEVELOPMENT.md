@@ -20,6 +20,8 @@ Android側はKotlin / SDK 37 / Material 3。管理アプリにはXposed APIや�
 
 途中の失敗は復元する。中断状態が残る場合は新しい更新を拒否し、復元を優先する。初回のバックアップを上書きせず、外部更新が入っていたら新しい配備を拒否する。稼働状態はデーモンのAPI版・PID・boot ID・ソース版・名前空間準備状態を照合する。
 
+管理画面では、`status` が更新可能と判定したときに限り、同じ `IsolationModel` で一度だけ自動配備を試みる。配備記録のAPI・ソース・SHA-256を内蔵版と照合し、いずれかが異なれば内蔵版を更新先とする。コミットIDから新旧の順序は判定しない。有効化は更新完了の案内と通常のボタンのどちらからでも同じ確認画面を経由する。
+
 ## コマンド
 
 インストール済み管理APKをCLASSPATHに指定し、Rootから次を実行する。
@@ -29,7 +31,7 @@ CLASSPATH=/path/to/installed/base.apk app_process /system/bin \
   dev.ryuya.appisolationtools.RootCli /path/to/installed/base.apk status
 ```
 
-最終引数は`status`、`enable`、`disable`、`stage-engine`、`restore-engine`。返り値は1行のJSON。コマンドからも対象アプリの起動や再起動はしない。
+操作名は`status`、`enable`、`disable`、`stage-engine`、`restore-engine`、`activate-engine`。返り値は1行のJSON。`status` 自体は配備しない。管理画面からの自動配備では `stage-engine` の対象パッケージ名の後に `--auto` を付け、操作ロック取得後に条件を再確認する。ソフト再起動を伴うのは明示的な `activate-engine` のみ。
 
 ## ビルド・試験
 

@@ -2,16 +2,185 @@ package dev.ryuya.appisolationtools
 
 import java.io.File
 import java.nio.file.Files
+import java.util.Properties
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import org.junit.Assert.*
 import org.junit.Test
 
 class EngineFilesTest {
+    private val source = "abcdef0123456789".repeat(2) + "abcdef01"
+    private val oldSource = "b".repeat(40)
+    private val binaries = EnginePayload.destinations.keys.associateWith { "\u007fELF-$it".toByteArray() }
+    private val bundled = EngineManifest(source, binaries.mapValues { sha256(it.value) })
+    private val metadata = "api=1\nabi=arm64-v8a\nsource=$source\n" +
+        bundled.hashes.entries.joinToString("") { "sha256.${it.key}=${it.value}\n" }
+    private val running = "version=v1.09-${source.take(7)}\napi=1\nstrict_namespace=1\n"
+
+    private fun withApk(manifest: String?, files: Map<String, ByteArray> = emptyMap(), test: (File) -> Unit) {
+        val apk = File.createTempFile("engine-test", ".apk")
+        try {
+            ZipOutputStream(apk.outputStream()).use { zip ->
+                fun entry(name: String, bytes: ByteArray) {
+                    zip.putNextEntry(ZipEntry("assets/engine/$name"))
+                    zip.write(bytes)
+                    zip.closeEntry()
+                }
+                if (manifest != null) entry("engine.properties", manifest.toByteArray())
+                files.forEach { (name, bytes) -> entry("arm64-v8a/$name", bytes) }
+            }
+            test(apk)
+        } finally { apk.delete() }
+    }
+
+    @Test fun manifestReadsOnlyMetadataUpToFourKiB() {
+        withApk(metadata.padEnd(4096)) { assertEquals(bundled, EngineManifest.fromApk(it)) }
+        withApk(metadata, binaries) { apk ->
+            val payload = EnginePayload.fromApk(apk)
+            assertEquals(bundled.source, payload.source)
+            binaries.forEach { (name, bytes) -> assertArrayEquals(bytes, payload.files[name]) }
+        }
+    }
+
+    @Test fun rejectsMissingOversizedAndInvalidMetadata() {
+        val loaderHash = bundled.hashes.getValue("libzygisk.so")
+        for (invalid in listOf(
+            null, "", metadata.padEnd(4097), metadata.replace("api=1", "api=2"),
+            metadata.replace("arm64-v8a", "x86_64"), metadata.replace(source, source.uppercase()),
+            metadata.replace(source, source.dropLast(1)), metadata.substringBefore("sha256.zygiskd64"),
+            metadata.replace(loaderHash, "g".repeat(64)), metadata.replace(loaderHash, "A".repeat(64)),
+            metadata.replace(loaderHash, loaderHash.dropLast(1)),
+        )) {
+            withApk(invalid, binaries) { apk ->
+                assertThrows(IllegalArgumentException::class.java) { EngineManifest.fromApk(apk) }
+                assertThrows(IllegalArgumentException::class.java) { EnginePayload.fromApk(apk) }
+            }
+        }
+    }
+
+    @Test fun payloadDetectsBinaryTamperingEvenWithValidManifest() {
+        withApk(metadata, binaries + ("zygiskd64" to "\u007fELF-edited".toByteArray())) { apk ->
+            assertEquals(bundled, EngineManifest.fromApk(apk))
+            assertThrows(IllegalArgumentException::class.java) { EnginePayload.fromApk(apk) }
+        }
+    }
+
+    private fun record(version: String = source, runtimeOnly: Boolean = false) = Properties().apply {
+        load(metadata.reader())
+        setProperty("source", version)
+        if (runtimeOnly) remove("sha256.zygiskd64")
+    }
+
+    private fun evaluate(
+        module: Properties? = record(),
+        runtime: Properties? = record(runtimeOnly = true),
+        status: String = running,
+        live: Boolean = true,
+        pending: Boolean = false,
+        supported: Boolean = true,
+    ) = EngineUpdateState.evaluate(bundled, module, runtime, status, live, pending, supported)
+
+    @Test fun firstInstallAlwaysRequiresManualStaging() {
+        for (runtime in listOf(null, record())) {
+            val state = evaluate(null, runtime)
+            assertFalse(state.previouslyStaged)
+            assertFalse(state.engineStaged)
+            assertFalse(state.engineOutdated)
+            assertFalse(state.engineReady)
+            assertFalse(state.engineActivationNeeded)
+            assertFalse(state.canAutoStage)
+            assertEquals("", state.stagedSource)
+        }
+    }
+
+    @Test fun oldEngineIsOutdatedEvenWhenItsOwnDaemonIsLive() {
+        val status = running.replace(source.take(7), oldSource.take(7))
+        val state = evaluate(record(oldSource), record(oldSource), status)
+        assertTrue(state.previouslyStaged)
+        assertFalse(state.moduleMatchesBundled)
+        assertFalse(state.runtimeMatchesBundled)
+        assertFalse(state.runningMatchesBundled)
+        assertFalse(state.engineReady)
+        assertTrue(state.engineOutdated)
+        assertTrue(state.canAutoStage)
+        assertFalse(state.engineActivationNeeded)
+        assertEquals(source.take(7), state.bundledSource)
+        assertEquals(oldSource.take(7), state.stagedSource)
+    }
+
+    @Test fun stagingRequiresBothRecordsAndFullSourceAndHashes() {
+        val samePrefix = source.dropLast(1) + "9"
+        val wrongApi = record().apply { setProperty("api", "2") }
+        val wrongLoader = record().apply { setProperty("sha256.libzygisk.so", "0".repeat(64)) }
+        val wrongDaemon = record().apply { remove("sha256.zygiskd64") }
+        for (state in listOf(
+            evaluate(module = record(samePrefix)), evaluate(module = wrongApi),
+            evaluate(module = wrongLoader), evaluate(module = wrongDaemon),
+            evaluate(runtime = record(samePrefix)), evaluate(runtime = wrongApi),
+            evaluate(runtime = wrongLoader), evaluate(runtime = null),
+        )) {
+            assertTrue(state.engineStaged xor state.runtimeStaged)
+            assertTrue(state.runningMatchesBundled)
+            assertFalse(state.engineReady)
+            assertTrue(state.engineOutdated)
+            assertTrue(state.canAutoStage)
+            assertFalse(state.engineActivationNeeded)
+        }
+    }
+
+    @Test fun completeStageWaitsForLiveCompatibleDaemon() {
+        for (state in listOf(
+            evaluate(live = false), evaluate(status = ""),
+            evaluate(status = running.replace(source.take(7), oldSource.take(7))),
+            evaluate(status = running.replace("version=", "other=")),
+            evaluate(status = running.replace("api=1", "api=10")),
+            evaluate(status = running.replace("strict_namespace=1", "strict_namespace=0")),
+        )) {
+            assertTrue(state.engineStaged && state.runtimeStaged)
+            assertFalse(state.runningMatchesBundled)
+            assertFalse(state.engineReady)
+            assertTrue(state.engineActivationNeeded)
+            assertFalse(state.engineOutdated)
+            assertFalse(state.canAutoStage)
+        }
+        val ready = evaluate()
+        assertTrue(ready.engineReady)
+        assertTrue(ready.runningMatchesBundled)
+        assertFalse(ready.engineActivationNeeded)
+        assertFalse(ready.engineOutdated)
+        assertFalse(ready.canAutoStage)
+    }
+
+    @Test fun interruptionAndUnsupportedOnyxSuppressAutomaticUpdates() {
+        val interrupted = evaluate(runtime = null, pending = true)
+        assertFalse(interrupted.engineOutdated)
+        assertFalse(interrupted.canAutoStage)
+        assertFalse(evaluate(live = false, pending = true).engineActivationNeeded)
+        val unsupported = evaluate(module = record(oldSource), supported = false)
+        assertTrue(unsupported.engineOutdated)
+        assertFalse(unsupported.canAutoStage)
+    }
+
+    @Test fun acceptsOnlySupportedOnyxVersionsAndHandlesMissingOrOversizedFiles() =
+        scenario { module, _, _, _ ->
+            val prop = File(module, "module.prop")
+            assertFalse(RootCli.onyxSupported(prop))
+            for (version in listOf("v1.09", "v1.09-isolation.1")) {
+                prop.writeText("id=onyxzygisk\r\nversion=$version\r\n")
+                assertTrue(RootCli.onyxSupported(prop))
+            }
+            for (invalid in listOf("version=v1.090", "version=v1.09-isolation.10", "version=v1.09\n".padEnd(4097))) {
+                prop.writeText(invalid)
+                assertFalse(RootCli.onyxSupported(prop))
+            }
+        }
+
     private fun scenario(test: (File, File, EngineFiles, EnginePayload) -> Unit) {
         val base = Files.createTempDirectory("isolation-engine-test").toFile()
         try {
             val module = File(base, "module")
             val root = File(base, "private").apply { mkdirs() }
-            EnginePayload.destinations.values.forEach { relative -> File(module, relative).apply { parentFile.mkdirs(); writeText("original-$relative") } }
+            EnginePayload.destinations.values.forEach { relative -> File(module, relative).apply { requireNotNull(parentFile).mkdirs(); writeText("original-$relative") } }
             val payload = EnginePayload("a".repeat(40), EnginePayload.destinations.keys.associateWith { "new-$it".toByteArray() })
             test(module, root, EngineFiles(module, root) { _, _ -> }, payload)
         } finally { base.deleteRecursively() }
@@ -50,4 +219,88 @@ class EngineFilesTest {
         assertEquals("original-bin/zygiskd64", File(module, "bin/zygiskd64").readText())
     }
 
+    private fun deploymentScenario(test: (File, File, File, EngineDeployment) -> Unit) =
+        scenario { module, root, files, previous ->
+            val runtime = File(root, "runtime-workdir")
+            val loader = File(runtime, "lib64/libzygisk.so")
+            requireNotNull(loader.parentFile).mkdirs()
+            loader.writeText("original-runtime")
+            val runtimeFiles = EngineFiles(runtime, File(root, "runtime"), mapOf("libzygisk.so" to "lib64/libzygisk.so")) { _, _ -> }
+            val deployment = EngineDeployment(files, runtimeFiles)
+            deployment.stage(previous)
+            test(module, root, loader, deployment)
+        }
+
+    @Test fun automaticUpdatePreservesFirstBackupsWithMissingRuntimeRecord() =
+        deploymentScenario { module, root, loader, deployment ->
+            assertTrue(File(root, "runtime/installed.properties").delete())
+            deployment.stage(EnginePayload(source, binaries), automatic = true)
+            val state = evaluate(
+                readEngineProperties(File(root, "installed.properties")),
+                readEngineProperties(File(root, "runtime/installed.properties")),
+            )
+            assertTrue(state.engineReady)
+            assertArrayEquals(binaries.getValue("libzygisk.so"), loader.readBytes())
+            deployment.restore(true)
+            assertEquals("original-runtime", loader.readText())
+            EnginePayload.destinations.values.forEach { assertEquals("original-$it", File(module, it).readText()) }
+        }
+
+    @Test fun pendingTransactionOnEitherSideBlocksBothWrites() =
+        deploymentScenario { module, root, loader, deployment ->
+            for (path in listOf("engine.pending", "runtime/engine.pending")) {
+                val pending = File(root, path).apply { writeText("pending") }
+                assertThrows(IllegalArgumentException::class.java) {
+                    deployment.stage(EnginePayload(source, binaries), automatic = true)
+                }
+                assertEquals("new-libzygisk.so", loader.readText())
+                assertEquals("new-zygiskd64", File(module, "bin/zygiskd64").readText())
+                assertEquals("pending", pending.readText())
+                assertTrue(pending.delete())
+            }
+        }
+
+    @Test fun automaticUpdateRejectsExternalChangesBeforeReplacingEitherSide() =
+        deploymentScenario { module, root, loader, deployment ->
+            val daemon = File(module, "bin/zygiskd64")
+            for (target in listOf(daemon, loader)) {
+                val before = target.readText()
+                target.writeText("external")
+                assertThrows(IllegalArgumentException::class.java) {
+                    deployment.stage(EnginePayload(source, binaries), automatic = true)
+                }
+                assertEquals("external", target.readText())
+                target.writeText(before)
+                assertEquals("new-libzygisk.so", loader.readText())
+                assertEquals("new-zygiskd64", daemon.readText())
+                assertTrue(File(root, "runtime/installed.properties").isFile)
+            }
+        }
+
+    @Test fun rejectsOversizedInstalledRecordBeforeRuntimeWrites() =
+        deploymentScenario { _, root, loader, deployment ->
+            File(root, "installed.properties").writeText("x".repeat(4097))
+            assertThrows(IllegalArgumentException::class.java) {
+                deployment.stage(EnginePayload(source, binaries), automatic = true)
+            }
+            assertEquals("new-libzygisk.so", loader.readText())
+        }
+
+    @Test fun automaticUpdateRejectsExternalRevertAndMissingBackup() =
+        deploymentScenario { module, root, loader, deployment ->
+            val daemon = File(module, "bin/zygiskd64")
+            val original = File(root, "originals/zygiskd64")
+            daemon.writeBytes(original.readBytes())
+            assertThrows(IllegalArgumentException::class.java) {
+                deployment.stage(EnginePayload(source, binaries), automatic = true)
+            }
+            assertEquals("original-bin/zygiskd64", daemon.readText())
+            daemon.writeText("new-zygiskd64")
+            assertTrue(original.delete())
+            assertThrows(IllegalArgumentException::class.java) {
+                deployment.stage(EnginePayload(source, binaries), automatic = true)
+            }
+            assertEquals("new-libzygisk.so", loader.readText())
+            assertFalse(original.exists())
+        }
 }

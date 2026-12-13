@@ -5,11 +5,12 @@ import android.system.Os
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.nio.file.Files
-import java.util.concurrent.TimeUnit
 import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.util.concurrent.TimeUnit
 
-/** CLI and GUI share this backend. It never starts the target or restarts Android. */
+/** 配備と有効化は別の操作とし、アプリからの自動実行は配備だけに限定する。 */
 object RootCli {
     private val root = File("/data/adb/app-isolation-tools")
     private val module = File("/data/adb/modules/onyxzygisk")
@@ -19,7 +20,8 @@ object RootCli {
     @JvmStatic fun main(args: Array<String>) {
         try {
             require(Process.myUid() == 0) { "Root is required" }
-            require(args.size in 2..3)
+            val automatic = args.size == 4 && args[1] == "stage-engine" && args[3] == "--auto"
+            require(args.size in 2..3 || automatic)
             targetPackage = args.getOrNull(2) ?: IsolationPolicy.TARGET
             require(IsolationPolicy.validPackage(targetPackage) && targetPackage !in IsolationPolicy.PROTECTED_PACKAGES) { "Unsupported target package" }
             val apk = File(args[0])
@@ -29,10 +31,14 @@ object RootCli {
                 "enable" -> locked { updatePolicy(true) }
                 "disable" -> locked { updatePolicy(false) }
                 "stage-engine" -> locked {
-                    require(File(module, "module.prop").readText().lineSequence().any { it in setOf("version=v1.09", "version=v1.09-isolation.1") }) { "OnyxZygisk v1.09 is required" }
-                    ensurePrivateRoot()
+                    require(onyxSupported()) { "OnyxZygisk v1.09 is required" }
+                    if (automatic) {
+                        // status 取得後の復元や別セッションでの更新を上書きしない。
+                        val state = engineState(EngineManifest.fromApk(apk), enginePending())
+                        require(state.canAutoStage) { "Engine state changed; check again" }
+                    }
                     val payload = EnginePayload.fromApk(apk)
-                    deployment().stage(payload)
+                    deployment().stage(payload, automatic)
                     protectBackups()
                 }
                 "restore-engine" -> locked {
@@ -40,13 +46,13 @@ object RootCli {
                     deployment().restore(File(root, "runtime/originals/libzygisk.so").isFile)
                 }
                 "activate-engine" -> {
-                    locked { activateEngine() }
+                    locked { activateEngine(apk) }
                     println(JSONObject().put("ok", true).put("restartScheduled", true))
                     return
                 }
                 else -> error("Unknown operation")
             }
-            println(snapshot().put("ok", true))
+            println(snapshot(apk).put("ok", true))
         } catch (failure: Exception) {
             println(JSONObject().put("ok", false).put("error", (failure.message ?: failure.javaClass.simpleName).take(400)))
         }
@@ -118,10 +124,38 @@ object RootCli {
         check(selinux.getMethod("setFileContext", String::class.java, String::class.java).invoke(null, staged.path, context) == true) { "Cannot preserve SELinux context" }
     }
 
-    /** Runs only after the explicit soft-restart confirmation, never during staging. */
-    private fun activateEngine() {
-        require(File(root, "installed.properties").isFile && File(root, "runtime/installed.properties").isFile) { "Stage the complete engine update first" }
-        require(!File(root, "engine.pending").exists() && !File(root, "runtime/engine.pending").exists())
+    internal fun onyxSupported(prop: File = File(module, "module.prop")): Boolean = runCatching {
+        prop.isFile && !Files.isSymbolicLink(prop.toPath()) && readBounded(prop, 4096).lineSequence().any {
+            it == "version=v1.09" || it == "version=v1.09-isolation.1"
+        }
+    }.getOrDefault(false)
+
+    private fun enginePending(): Boolean = listOf("engine.pending", "runtime/engine.pending").any {
+        !Files.notExists(File(root, it).toPath(), LinkOption.NOFOLLOW_LINKS)
+    }
+
+    private fun engineState(
+        bundled: EngineManifest,
+        pending: Boolean,
+        runtimeText: String = "",
+        daemonLive: Boolean = false,
+    ) = EngineUpdateState.evaluate(
+        bundled = bundled,
+        moduleInstalled = readEngineProperties(File(root, "installed.properties")),
+        runtimeInstalled = readEngineProperties(File(root, "runtime/installed.properties")),
+        runtimeStatusText = runtimeText,
+        daemonLive = daemonLive,
+        enginePending = pending,
+        onyxSupported = onyxSupported(),
+    )
+
+    /** 明示的なソフト再起動の確認後だけ実行する。 */
+    private fun activateEngine(apk: File) {
+        val pending = enginePending()
+        require(!pending) { "Unfinished engine transaction: restore first" }
+        val bundled = EngineManifest.fromApk(apk)
+        val state = engineState(bundled, pending)
+        require(state.engineStaged && state.runtimeStaged) { "Stage the complete engine update first" }
         val daemon = File("/proc").listFiles().orEmpty().filter { it.name.all(Char::isDigit) }.singleOrNull { dir ->
             runCatching {
                 val args = File(dir, "cmdline").inputStream().use { it.readNBytes(1024) }.toString(Charsets.UTF_8).split('\u0000')
@@ -131,8 +165,12 @@ object RootCli {
         val pid = daemon?.name?.toIntOrNull()
         require(pid != null && pid > 1) { "Expected OnyxZygisk daemon is not running" }
         require(Os.readlink("/proc/$pid/exe").removeSuffix(" (deleted)") == File(module, "bin/zygiskd64").path)
-        val moduleHash = sha256(File(module, "lib64/libzygisk.so").readBytes())
-        require(moduleHash == sha256(File("/data/adb/onyxzygisk/lib64/libzygisk.so").readBytes())) { "Runtime loader was not updated" }
+        EnginePayload.destinations.forEach { (name, relative) ->
+            require(sha256(readEngineBinary(File(module, relative))) == bundled.hashes.getValue(name)) { "Staged engine changed" }
+        }
+        require(sha256(readEngineBinary(File("/data/adb/onyxzygisk/lib64/libzygisk.so"))) == bundled.hashes.getValue("libzygisk.so")) {
+            "Runtime loader was not updated"
+        }
         require(File("/system/bin/setsid").canExecute()) { "Detached reload helper is unavailable" }
         val script = File(root, "activate.sh")
         // Trap also starts zygote on error; a bounded stop must precede daemon termination.
@@ -149,19 +187,18 @@ object RootCli {
         root.listFiles().orEmpty().filter { it.isFile }.forEach { Os.chmod(it.path, 0x180) }
     }
 
-    private fun snapshot(): JSONObject {
+    private fun snapshot(apk: File): JSONObject {
         val targetUid = uid()
         val rules = if (policy.exists()) IsolationPolicy.decode(readBounded(policy, 8192)) else emptyList()
-        val installed = File(root, "installed.properties")
+        val bundled = EngineManifest.fromApk(apk)
         val runtime = File("/data/adb/onyxzygisk/isolation.status")
         val runtimeText = if (runtime.isFile) readBounded(runtime, 4096) else ""
         val daemonPid = Regex("(?m)^pid=([0-9]+)$").find(runtimeText)?.groupValues?.get(1)
-        val properties = java.util.Properties().apply { if (installed.isFile) installed.inputStream().use { load(it) } }
-        val source = properties.getProperty("source", "")
-        val runtimeSourceMatches = source.length == 40 && runtimeText.lineSequence().any { it.startsWith("version=") && it.contains(source.take(7)) }
-        val boot = File("/proc/sys/kernel/random/boot_id").readText().trim()
+        val boot = readBounded(File("/proc/sys/kernel/random/boot_id"), 4096).trim()
         val daemonLive = daemonPid != null && runtimeText.lineSequence().any { it == "boot=$boot" }
-            && File("/proc/$daemonPid/comm").run { isFile && readText().contains("zygiskd") }
+            && runCatching { readBounded(File("/proc/$daemonPid/comm"), 4096).contains("zygiskd") }.getOrDefault(false)
+        val pending = enginePending()
+        val engine = engineState(bundled, pending, runtimeText, daemonLive)
         val enabled = rules.any { it.packageName == targetPackage && it.uid == targetUid }
         val observations = JSONArray()
         File("/proc").listFiles().orEmpty().filter { it.name.all(Char::isDigit) }.forEach { dir ->
@@ -176,12 +213,13 @@ object RootCli {
                 observations.put(JSONObject().put("process", name).put("pid", dir.name).put("systemOverlays", overlays ?: JSONObject.NULL))
             }
         }
-        val runtimeStaged = File(root, "runtime/installed.properties").isFile
         return JSONObject().put("package", targetPackage).put("installed", targetUid != null)
-            .put("enabled", enabled).put("engineStaged", installed.isFile).put("enginePending", File(root, "engine.pending").exists())
-            .put("engineReady", daemonLive && runtimeSourceMatches && runtimeText.lineSequence().any { it == "api=1" } && runtimeText.lineSequence().any { it == "strict_namespace=1" })
-            .put("runtimeStaged", runtimeStaged)
-            .put("enginePending", File(root, "engine.pending").exists() || File(root, "runtime/engine.pending").exists())
+            .put("enabled", enabled).put("enginePending", pending)
+            .put("engineStaged", engine.engineStaged).put("runtimeStaged", engine.runtimeStaged)
+            .put("engineReady", engine.engineReady).put("engineOutdated", engine.engineOutdated)
+            .put("enginePreviouslyStaged", engine.previouslyStaged)
+            .put("engineActivationNeeded", engine.engineActivationNeeded).put("canAutoStage", engine.canAutoStage)
+            .put("bundledSource", engine.bundledSource).put("stagedSource", engine.stagedSource)
             .put("processes", observations).put("targetHook", false).put("bypassVerified", false)
     }
 }
