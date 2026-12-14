@@ -14,13 +14,17 @@ internal object EngineActivationPlan {
               n=${'$'}((n+1)); [ "${'$'}n" -lt 50 ] || exit 2
               sleep 0.1
             done
+            exe=${'$'}(readlink /proc/$pid/exe) || exit 3
+            case "${'$'}exe" in
+              '/data/adb/modules/onyxzygisk/bin/zygiskd64'|'/data/adb/modules/onyxzygisk/bin/zygiskd64 (deleted)') ;;
+              *) exit 3 ;;
+            esac
             kill -TERM $pid || exit 3
             n=0
             while [ -d /proc/$pid ]; do
               n=${'$'}((n+1)); [ "${'$'}n" -lt 30 ] || exit 4
               sleep 0.1
             done
-            setprop ctl.start zygote
         """.trimIndent() + "\n"
     }
 }

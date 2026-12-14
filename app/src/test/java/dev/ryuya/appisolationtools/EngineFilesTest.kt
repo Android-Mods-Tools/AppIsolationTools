@@ -17,6 +17,45 @@ class EngineFilesTest {
         bundled.hashes.entries.joinToString("") { "sha256.${it.key}=${it.value}\n" }
     private val running = "version=v1.09-${source.take(7)}\napi=1\nstrict_namespace=1\n"
 
+    @Test fun activationChecksExecutableAfterWaitingAndRestartsZygoteOnce() {
+        val daemon = "/data/adb/modules/onyxzygisk/bin/zygiskd64"
+        val pid = Int.MAX_VALUE
+        val script = EngineActivationPlan.script(pid)
+        val check = script.indexOf("readlink /proc/$pid/exe")
+        assertTrue(script.indexOf("getprop init.svc.zygote") in 0 until check)
+        assertTrue(script.indexOf("kill -TERM $pid") > check)
+        // 実際のプロセスや Android のプロパティには触れず、呼び出し順を記録する。
+        val harness = """
+            sleep() { :; }
+            setprop() { echo "$*"; }
+            getprop() { echo stopped; }
+            readlink() { echo "${'$'}testExe"; [ "${'$'}readFailed" = false ]; }
+            recordKill() { echo "$*"; }
+        """.trimIndent() + "\n" + script.replace("kill -TERM", "recordKill -TERM")
+        fun checkActivation(executable: String, expectedCode: Int, events: List<String>, readFailed: Boolean = false) {
+            val process = ProcessBuilder("/bin/sh", "-c", harness).apply {
+                environment()["testExe"] = executable
+                environment()["readFailed"] = readFailed.toString()
+            }.redirectErrorStream(true).start()
+            val output = process.inputStream.bufferedReader().use { it.readLines() }
+            assertEquals(output.toString(), expectedCode, process.waitFor())
+            assertEquals(listOf("ctl.stop zygote") + events + "ctl.start zygote", output)
+        }
+        for (path in listOf(daemon, "$daemon (deleted)")) {
+            checkActivation(path, 0, listOf("-TERM $pid"))
+        }
+        for (path in listOf("", "$daemon.old", "$daemon (deleted) ", "/other/zygiskd64")) {
+            checkActivation(path, 3, emptyList())
+        }
+        checkActivation(daemon, 3, emptyList(), readFailed = true)
+    }
+
+    @Test fun rebootDetachesAndDelaysOnlyWhenSetsidIsAvailable() {
+        val command = "/system/bin/svc power reboot || /system/bin/reboot"
+        assertEquals(listOf("/system/bin/setsid", "/system/bin/sh", "-c", "sleep 0.3; $command"), RootCli.rebootCommand(true))
+        assertEquals(listOf("/system/bin/sh", "-c", command), RootCli.rebootCommand(false))
+    }
+
     private fun withApk(manifest: String?, files: Map<String, ByteArray> = emptyMap(), test: (File) -> Unit) {
         val apk = File.createTempFile("engine-test", ".apk")
         try {
@@ -244,6 +283,77 @@ class EngineFilesTest {
             deployment.restore(true)
             assertEquals("original-runtime", loader.readText())
             EnginePayload.destinations.values.forEach { assertEquals("original-$it", File(module, it).readText()) }
+        }
+
+    @Test fun restoreFinishesBeforePolicyCleanupAndIgnoresStopFailure() =
+        deploymentScenario { module, root, loader, deployment ->
+            val policy = File(root, "policy.v1")
+            val other = IsolationRule(110001, "com.example.other")
+            policy.writeText(IsolationPolicy.encode(listOf(
+                IsolationRule(10001, IsolationPolicy.TARGET), other, IsolationRule(10002, "com.example.owner"),
+            )))
+            File(root, "engine.pending").writeText("pending")
+            var stopped = false
+            RootCli.restoreEngine(deployment, policy, {
+                assertFalse(File(root, "engine.pending").exists())
+                assertEquals("original-runtime", loader.readText())
+                assertEquals("original-bin/zygiskd64", File(module, "bin/zygiskd64").readText())
+            }) {
+                assertEquals(listOf(other), RootCli.readPolicy(policy))
+                stopped = true
+                error("停止失敗")
+            }
+            assertTrue(stopped)
+            assertEquals(listOf(other), RootCli.readPolicy(policy))
+        }
+
+    @Test fun restoreKeepsOtherUsersSelectionWithoutStoppingOwnerApp() =
+        deploymentScenario { _, root, loader, deployment ->
+            val policy = File(root, "policy.v1")
+            val rules = listOf(IsolationRule(1010001, IsolationPolicy.TARGET))
+            policy.writeText(IsolationPolicy.encode(rules))
+            var stopped = false
+            RootCli.restoreEngine(deployment, policy, {}) { stopped = true }
+            assertFalse(stopped)
+            assertEquals("original-runtime", loader.readText())
+            assertEquals(rules, RootCli.readPolicy(policy))
+        }
+
+    @Test fun restoreWritesEmptyPolicyForOwnerAndSkipsUnrelatedTarget() =
+        deploymentScenario { _, root, _, deployment ->
+            val policy = File(root, "policy.v1")
+            policy.writeText(IsolationPolicy.encode(listOf(IsolationRule(10001, "${IsolationPolicy.TARGET}.other"))))
+            RootCli.restoreEngine(deployment, policy, {}) { fail("未選択のアプリを終了しました") }
+            assertEquals("${IsolationPolicy.HEADER}\n", policy.readText())
+        }
+
+    @Test fun restoreResetsMalformedAndOversizedPolicyOnlyAfterSuccessfulRecovery() =
+        deploymentScenario { _, root, loader, deployment ->
+            val policy = File(root, "policy.v1")
+            for (text in listOf("invalid\n", "x".repeat(8193))) {
+                policy.writeText(text)
+                assertThrows(IllegalArgumentException::class.java) { RootCli.readPolicy(policy) }
+                RootCli.restoreEngine(deployment, policy, {}) {}
+                assertEquals("original-runtime", loader.readText())
+                assertEquals("${IsolationPolicy.HEADER}\n", policy.readText())
+            }
+            loader.writeText("external")
+            policy.writeText("invalid")
+            assertThrows(IllegalArgumentException::class.java) { RootCli.restoreEngine(deployment, policy, {}) {} }
+            assertEquals("invalid", policy.readText())
+        }
+
+    @Test fun policyLinksAreRejectedEvenDuringRecoveryWithoutBlockingEngineRestore() =
+        deploymentScenario { _, root, loader, deployment ->
+            val policy = File(root, "policy.v1")
+            val target = File(root, "outside")
+            Files.createSymbolicLink(policy.toPath(), target.toPath())
+            assertThrows(IllegalArgumentException::class.java) { RootCli.readPolicy(policy) }
+            target.writeText("untouched")
+            assertThrows(IllegalArgumentException::class.java) { RootCli.restoreEngine(deployment, policy, {}) {} }
+            assertEquals("original-runtime", loader.readText())
+            assertEquals("untouched", target.readText())
+            assertTrue(Files.isSymbolicLink(policy.toPath()))
         }
 
     @Test fun pendingTransactionOnEitherSideBlocksBothWrites() =

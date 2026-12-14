@@ -5,9 +5,10 @@ import android.system.Os
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.RandomAccessFile
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.StandardOpenOption
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
@@ -48,10 +49,7 @@ object RootCli {
                     deployment().stage(payload, automatic)
                     protectBackups()
                 }
-                "restore-engine" -> locked {
-                    updatePolicy(false)
-                    deployment().restore(File(root, "runtime/originals/libzygisk.so").isFile)
-                }
+                "restore-engine" -> locked { restoreEngine(deployment(), policy) }
                 "install-zn-module" -> locked { installZn(apk, automatic) }
                 "uninstall-zn-module" -> locked { uninstallZn() }
                 "zn-denylist-umount" -> locked {
@@ -61,7 +59,7 @@ object RootCli {
                 "reboot-device" -> {
                     println(JSONObject().put("ok", true).put("rebootScheduled", true))
                     System.out.flush()
-                    ProcessBuilder("/system/bin/sh", "-c", "/system/bin/svc power reboot || /system/bin/reboot")
+                    ProcessBuilder(rebootCommand(executable("/system/bin/setsid")))
                         .redirectInput(File("/dev/null")).redirectOutput(File("/dev/null")).redirectErrorStream(true).start()
                     return
                 }
@@ -126,11 +124,19 @@ object RootCli {
         return command(binary.path, *args)
     }
 
-    private fun metadata(file: File, limit: Int = 4096): String? {
-        if (Files.notExists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) return null
-        require(Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS))
-        return readBounded(file, limit)
+    private fun regularFileExists(file: File): Boolean {
+        val path = file.toPath()
+        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+            // 権限不足などで存在を確認できない場合は、新規作成を許可しない。
+            require(Files.notExists(path, LinkOption.NOFOLLOW_LINKS))
+            return false
+        }
+        require(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) { "${file.name} は通常ファイルではありません" }
+        return true
     }
+
+    private fun metadata(file: File, limit: Int = 4096): String? =
+        if (regularFileExists(file)) readBounded(file, limit) else null
 
     private fun bootId() = readBounded(File("/proc/sys/kernel/random/boot_id"), 4096).trim()
 
@@ -161,6 +167,12 @@ object RootCli {
     }
 
     private fun executable(path: String) = File(path).let { it.isFile && it.canExecute() }
+
+    internal fun rebootCommand(detached: Boolean): List<String> {
+        val reboot = "/system/bin/svc power reboot || /system/bin/reboot"
+        return if (detached) listOf("/system/bin/setsid", "/system/bin/sh", "-c", "sleep 0.3; $reboot")
+        else listOf("/system/bin/sh", "-c", reboot)
+    }
 
     private fun installZn(apk: File, automatic: Boolean) {
         val payload = ZnPayload.fromApk(apk)
@@ -222,27 +234,71 @@ object RootCli {
 
     private fun locked(action: () -> Unit) {
         ensurePrivateRoot()
-        RandomAccessFile(File(root, "operation.lock"), "rw").use { handle ->
-            handle.channel.lock().use { action() }
+        val lockFile = File(root, "operation.lock")
+        regularFileExists(lockFile)
+        FileChannel.open(lockFile.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { channel ->
+            preparePrivateFile(lockFile)
+            channel.lock().use { action() }
+        }
+    }
+
+    private fun preparePrivateFile(file: File) {
+        Os.chmod(file.path, 0x180) // 0600
+        Os.chown(file.path, 0, 0)
+    }
+
+    internal fun readPolicy(file: File, recoverCorrupt: Boolean = false): List<IsolationRule> {
+        if (!regularFileExists(file)) return emptyList()
+        return try {
+            IsolationPolicy.decode(readBounded(file, 8192))
+        } catch (failure: IllegalArgumentException) {
+            // 復元時だけ書式違反や上限超過を空の設定として扱う。リンクや入出力エラーは拒否する。
+            if (!recoverCorrupt) throw failure
+            emptyList()
+        }
+    }
+
+    private fun savePolicy(file: File, rules: List<IsolationRule>, prepare: (File) -> Unit = ::preparePrivateFile) {
+        atomicWrite(file, IsolationPolicy.encode(rules).toByteArray(), prepare)
+    }
+
+    private fun stopTarget() {
+        command("/system/bin/am", "force-stop", "--user", "0", targetPackage)
+    }
+
+    internal fun restoreEngine(
+        deployment: EngineDeployment,
+        policyFile: File,
+        prepare: (File) -> Unit = ::preparePrivateFile,
+        stop: () -> Unit = ::stopTarget,
+    ) {
+        // 設定が壊れていても、中断された配備の復元を先に完了させる。
+        deployment.restore(File(policyFile.parentFile, "runtime/originals/libzygisk.so").isFile)
+        val rules = readPolicy(policyFile, recoverCorrupt = true)
+        val (owner, others) = rules.partition { it.uid < 100000 }
+        savePolicy(policyFile, others, prepare)
+        if (owner.any { it.packageName == targetPackage }) {
+            try {
+                stop()
+            } catch (_: Exception) {
+                // アプリを終了できなくても、復元済みのエンジンと設定は維持する。
+            }
         }
     }
 
     private fun updatePolicy(enabled: Boolean) {
         ensurePrivateRoot()
-        val rules = if (policy.exists()) IsolationPolicy.decode(readBounded(policy, 8192)) else emptyList()
+        val rules = readPolicy(policy)
         require(rules.none { it.packageName == targetPackage && it.uid >= 100000 }) {
             "別の Android ユーザーの設定は変更できません"
         }
         val remaining = rules.filterNot { it.packageName == targetPackage }
         val next = if (enabled) remaining + IsolationRule(requireNotNull(uid()) { "Target app is not installed" }, targetPackage) else remaining
-        fun save(values: List<IsolationRule>) {
-            atomicWrite(policy, IsolationPolicy.encode(values).toByteArray()) { Os.chmod(it.path, 0x180); Os.chown(it.path, 0, 0) }
-        }
-        save(next)
+        savePolicy(policy, next)
         try {
-            command("/system/bin/am", "force-stop", "--user", "0", targetPackage)
+            stopTarget()
         } catch (failure: Exception) {
-            save(rules)
+            savePolicy(policy, rules)
             throw failure
         }
     }
@@ -314,23 +370,28 @@ object RootCli {
         // 停止の待ち時間に上限を設け、失敗時も終了処理で zygote を起動する。
         val commands = EngineActivationPlan.script(pid)
         atomicWrite(script, commands.toByteArray()) { Os.chmod(it.path, 0x1c0) }
+        val log = File(root, "activation.log")
+        regularFileExists(log)
+        atomicWrite(log, byteArrayOf(), ::preparePrivateFile)
         ProcessBuilder("/system/bin/setsid", "/system/bin/sh", script.path)
-            .redirectInput(File("/dev/null")).redirectOutput(File(root, "activation.log")).redirectErrorStream(true).start()
+            .redirectInput(File("/dev/null")).redirectOutput(log).redirectErrorStream(true).start()
     }
 
     private fun protectBackups() {
         val directory = File(root, "originals")
         Os.chmod(directory.path, 0x1c0)
-        directory.listFiles().orEmpty().forEach { Os.chmod(it.path, 0x180) }
-        root.listFiles().orEmpty().filter { it.isFile }.forEach { Os.chmod(it.path, 0x180) }
+        for (dir in listOf(directory, root)) {
+            dir.listFiles().orEmpty().filter { Files.isRegularFile(it.toPath(), LinkOption.NOFOLLOW_LINKS) }
+                .forEach { Os.chmod(it.path, 0x180) }
+        }
     }
 
     private fun snapshot(apk: File): JSONObject {
         val targetUid = uid()
-        val rules = if (policy.exists()) IsolationPolicy.decode(readBounded(policy, 8192)) else emptyList()
+        val rules = readPolicy(policy)
         val bundled = EngineManifest.fromApk(apk)
         val runtime = File("/data/adb/onyxzygisk/isolation.status")
-        val runtimeText = if (runtime.isFile) readBounded(runtime, 4096) else ""
+        val runtimeText = metadata(runtime).orEmpty()
         val daemonPid = Regex("(?m)^pid=([0-9]+)$").find(runtimeText)?.groupValues?.get(1)
         val boot = bootId()
         val daemonLive = daemonPid != null && runtimeText.lineSequence().any { it == "boot=$boot" }
