@@ -10,7 +10,7 @@ import tempfile
 import zipfile
 import io
 
-from zn_payload import MAX_ZIP, MODULE_ID, ZIP_NAME, read_entry, verify_zn
+from zn_payload import MAX_METADATA, MAX_ZIP, MODULE_ID, ZIP_NAME, read_entry, verify_zn
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS = Path(os.environ.get("ANDROID_HOME", Path.home() / "Library/Android/sdk")) / "build-tools/37.0.0"
@@ -30,7 +30,7 @@ def validate(apk):
         pin = json.loads((ROOT / "engine-source.json").read_text())
         assert properties["api"] == "1" and properties["source"] == pin["commit"]
         assert pin["znModule"] == MODULE_ID
-        verify_zn(read_entry(archive, "assets/engine/zn/zn.properties", 4096),
+        verify_zn(read_entry(archive, "assets/engine/zn/zn.properties", MAX_METADATA),
                   read_entry(archive, "assets/engine/zn/" + ZIP_NAME, MAX_ZIP), pin["commit"])
         for name in ("libzygisk.so", "zygiskd64"):
             data = archive.read("assets/engine/arm64-v8a/" + name)

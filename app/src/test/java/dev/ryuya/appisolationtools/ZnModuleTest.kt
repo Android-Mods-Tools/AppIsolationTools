@@ -73,10 +73,12 @@ class ZnModuleTest {
     private val so = ByteArray(64).apply {
         byteArrayOf(127, 69, 76, 70, 2, 1).copyInto(this)
         this[18] = 183.toByte()
-    }
+    } + source.take(7).toByteArray()
+    private val sync = so + 2.toByte()
     private val path = "zygisk/arm64-v8a.so"
-    private val zip = archive(path to so)
-    private val manifest = ZnManifest(ZN_ID, "1.0", 10, source, sha256(so), sha256(zip))
+    private val syncPath = "bin/zn-umount-sync"
+    private val zip = archive(path to so, syncPath to sync)
+    private val manifest = ZnManifest(ZN_ID, "1.0", 10, source, sha256(so), sha256(zip), sha256(sync))
     private val properties = """
         api=1
         abi=arm64-v8a
@@ -85,6 +87,7 @@ class ZnModuleTest {
         versionCode=10
         source=$source
         sha256.so=${manifest.sha256So}
+        sha256.sync=${manifest.sha256Sync}
         sha256.zip=${manifest.sha256Zip}
     """.trimIndent() + "\n"
 
@@ -125,10 +128,11 @@ class ZnModuleTest {
             "version=1.0" to "version= ", "versionCode=10" to "versionCode=0",
             "versionCode=10" to "versionCode=2147483648", source to source.uppercase(),
             source to source.dropLast(1), manifest.sha256So to "A".repeat(64),
-            manifest.sha256Zip to "0".repeat(63),
+            manifest.sha256Zip to "0".repeat(63), manifest.sha256Sync to "a".repeat(63),
+            "sha256.sync=" to "missing=", manifest.sha256Sync to "G".repeat(64),
         )
         for (text in edits.map { (a, b) -> properties.replace(a, b) } +
-            listOf(null, properties.padEnd(4097), properties + "api=1\n")) {
+            listOf(null, properties.padEnd(4097), properties + "api=1\n", properties + "sha256.sync=${manifest.sha256Sync}\n")) {
             withApk(text) { assertThrows(IllegalArgumentException::class.java) { ZnManifest.fromApk(it) } }
         }
     }
@@ -137,21 +141,42 @@ class ZnModuleTest {
         for (bytes in listOf(null, zip + 1.toByte(), ByteArray(8 * 1024 * 1024 + 1))) {
             withApk(bytes = bytes) { assertThrows(IllegalArgumentException::class.java) { ZnPayload.fromApk(it) } }
         }
-        for (bytes in listOf(archive("other" to so), archive(path to so + 0.toByte()), archive("../other" to so, path to so))) {
+        for (bytes in listOf(archive(syncPath to sync), archive(path to so), archive(path to so + 0.toByte(), syncPath to sync),
+            archive(path to so, syncPath to so), archive("../other" to so, path to so, syncPath to sync))) {
             withApk(properties.replace(manifest.sha256Zip, sha256(bytes)), bytes) {
                 assertThrows(IllegalArgumentException::class.java) { ZnPayload.fromApk(it) }
             }
         }
     }
 
-    @Test fun checksElfEvenWhenBothChecksumsMatch() {
-        for (index in listOf(0, 4, 5, 18, 19)) {
-            val bad = so.clone().apply { this[index] = 1 }
-            if (index == 5) bad[index] = 2
-            val bytes = archive(path to bad)
-            val text = properties.replace(manifest.sha256Zip, sha256(bytes)).replace(manifest.sha256So, sha256(bad))
-            withApk(text, bytes) { assertThrows(IllegalArgumentException::class.java) { ZnPayload.fromApk(it) } }
+    @Test fun checksBothElfHeadersAndRevisionsEvenWhenAllChecksumsMatch() {
+        assertArrayEquals(zip, ZnPayload.verify(ZnManifest.parse(properties.toByteArray()), zip).zipBytes)
+        for (name in listOf(path, syncPath)) {
+            for (index in listOf(0, 4, 5, 18, 19, 64)) {
+                val library = so.clone()
+                val helper = sync.clone()
+                val bad = if (name == path) library else helper
+                bad[index] = (bad[index] + 1).toByte()
+                val bytes = archive(path to library, syncPath to helper)
+                val metadata = manifest.copy(sha256Zip = sha256(bytes), sha256So = sha256(library), sha256Sync = sha256(helper))
+                assertThrows(IllegalArgumentException::class.java) { ZnPayload.verify(metadata, bytes) }
+            }
         }
+    }
+
+    @Test fun readsOnlyExactUnambiguousBinaryOptions() {
+        for (value in listOf("0", "1", "2", "-1", "01", "?", "")) {
+            val result = ZygiskNextStatus.parse("", "memory_type: $value\nlinker: $value")
+            val expected = if (value in listOf("0", "1")) value.toInt() else -1
+            assertEquals(expected, result.memoryType)
+            assertEquals(expected, result.linker)
+        }
+        val mixed = ZygiskNextStatus.parse("", "memory_type: 0\nlinker: 1")
+        assertEquals(0, mixed.memoryType)
+        assertEquals(1, mixed.linker)
+        val ambiguous = ZygiskNextStatus.parse("", "memory_type: 0\nmemory_type: 1\nalt_linker: 1")
+        assertEquals(-1, ambiguous.memoryType)
+        assertEquals(-1, ambiguous.linker)
     }
 
     @Test fun parsesExactFieldsAndCommaSeparatedModuleNames() {
@@ -169,8 +194,35 @@ class ZnModuleTest {
     private fun state(
         installed: String? = "1.0", pending: String? = null, backend: String = "zygisk_next",
         text: String = status, live: Boolean = true, mode: Int = 2,
+        kernel: KernelUmountState = KernelUmountState(),
     ) = ZnModuleState.evaluate(manifest, backend, installed?.let { "version=$it" }, pending?.let { "version=$it" },
-        text, "boot-id", live, ZygiskNextStatus("v1", mode, 1, "", true))
+        text, "boot-id", live, ZygiskNextStatus("v1", mode, 1, "", true), kernel)
+
+    @Test fun reportsOnlyTheCurrentBackendAndBoot() {
+        val kernel = KernelUmountState(supported = true, featureEnabled = true, optInEnabled = true, syncedThisBoot = true)
+        val enforced = state(installed = null, live = false, mode = 1, kernel = kernel)
+        assertTrue(enforced.ready)
+        assertFalse(enforced.denylistConflict)
+        assertEquals("enforced_kernel", enforced.mode)
+        assertEquals("companion", state().mode)
+        assertEquals("inactive", state(live = false).mode)
+        assertEquals("inactive", state(backend = "onyx", mode = 1, kernel = kernel).mode)
+        for (invalid in listOf(kernel.copy(syncedThisBoot = false), kernel.copy(optInEnabled = false),
+            kernel.copy(featureEnabled = false), kernel.copy(failedCount = 1))) {
+            val result = state(mode = 1, kernel = invalid)
+            assertEquals("conflict", result.mode)
+            assertFalse(result.ready)
+            assertTrue(result.denylistConflict)
+        }
+    }
+
+    @Test fun invalidBundleDoesNotTriggerUpdateOrReboot() {
+        val result = ZnModuleState.evaluate(null, "zygisk_next", "version=old", null, status, "boot-id", true, null)
+        assertTrue(result.installed)
+        assertFalse(result.ready)
+        assertFalse(result.canAutoUpdate)
+        assertFalse(result.rebootRequired)
+    }
 
     @Test fun requiresLivePidCurrentBootAndExactCommit() {
         assertTrue(state().ready)

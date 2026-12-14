@@ -247,7 +247,9 @@ class MainActivity : AppCompatActivity() {
             data.optBoolean("znInstalled") || data.optBoolean("znPendingUpdate") -> R.string.reinstall_zn
             else -> R.string.install_zn
         }
-        button(engine, title) { confirm(title, R.string.install_explanation, "install-zn-module") }
+        if (data.optString("znBundledVersion").isNotBlank()) {
+            button(engine, title) { confirm(title, R.string.install_explanation, "install-zn-module") }
+        }
         if (data.optBoolean("znRebootRequired")) button(engine, R.string.reboot, ::confirmReboot)
         if (data.optBoolean("znInstalled") || data.optBoolean("znPendingUpdate")) {
             button(engine, R.string.uninstall_zn) {
@@ -282,7 +284,7 @@ class MainActivity : AppCompatActivity() {
     private fun backendDetails(box: LinearLayout, data: JSONObject) {
         val backend = data.optString("backend")
         val value = when (backend) {
-            "onyx" -> "OnyxZygisk ${data.optString("onyxVersion")}"
+            "onyx" -> getString(R.string.onyx_backend, data.optString("onyxVersion"))
             "zygisk_next" -> "Zygisk Next ${data.optString("znVersion")}"
             else -> getString(R.string.undetected)
         }
@@ -292,6 +294,13 @@ class MainActivity : AppCompatActivity() {
             text(box, getString(R.string.staged_source, data.optString("stagedSource").ifBlank { "—" }))
         } else {
             if (backend == "zygisk_next") {
+                val modeLabel = when (data.optString("znMode")) {
+                    "companion" -> R.string.zn_mode_companion
+                    "enforced_kernel" -> R.string.zn_mode_kernel
+                    "conflict" -> R.string.zn_mode_conflict
+                    else -> R.string.zn_mode_inactive
+                }
+                text(box, getString(modeLabel), Material.style.TextAppearance_Material3_TitleSmall)
                 val mode = when (data.optInt("znEnforceDenylist", -1)) {
                     0 -> R.string.disabled
                     1 -> R.string.enforced
@@ -299,19 +308,49 @@ class MainActivity : AppCompatActivity() {
                     else -> R.string.unknown
                 }
                 text(box, getString(R.string.denylist, getString(mode)))
+                fun option(key: String, zero: String, one: String) = when (data.optInt(key, -1)) {
+                    0 -> zero
+                    1 -> one
+                    else -> getString(R.string.unknown)
+                }
+                text(box, getString(R.string.zn_options, option("znMemoryType", "default", "anonymous"),
+                    option("znLinker", "system", "builtin")))
+                kernelDetails(box, data)
             }
             val status = when {
                 data.optBoolean("znPendingUpdate") -> R.string.pending
                 data.optBoolean("znOutdated") -> R.string.outdated
                 data.optBoolean("znRebootRequired") -> R.string.pending
                 data.optBoolean("znInstalled") && data.optBoolean("znCompanionLive") -> R.string.running
+                data.optBoolean("znInstalled") -> R.string.unknown
                 else -> R.string.absent
             }
             text(box, getString(R.string.companion, getString(status)))
-            text(box, getString(R.string.zn_bundled, data.optString("znBundledVersion"), data.optString("znBundledSource")))
+            val bundled = data.optString("znBundledVersion")
+            if (bundled.isBlank()) text(box, getString(R.string.zn_bundle_invalid))
+            else text(box, getString(R.string.zn_bundled, bundled, data.optString("znBundledSource")))
             text(box, getString(R.string.zn_installed, data.optString("znInstalledVersion").ifBlank { "—" }))
             if (data.optBoolean("znPendingUpdate")) text(box, getString(R.string.zn_pending, data.optString("znPendingVersion")))
         }
+    }
+
+    private fun kernelDetails(box: LinearLayout, data: JSONObject) {
+        val enabled = data.optBoolean("znKernelUmountEnabled")
+        val status = when {
+            !data.optBoolean("ksuKernelUmountSupported") -> R.string.ksu_unknown
+            !data.optBoolean("ksuKernelUmountFeatureEnabled") -> R.string.ksu_disabled
+            !enabled -> R.string.disabled
+            data.optBoolean("znKernelUmountActive") -> R.string.ksu_synced
+            data.optInt("znKernelUmountFailed") > 0 -> R.string.ksu_failed
+            else -> R.string.ksu_no_record
+        }
+        text(box, getString(R.string.ksu_status, getString(status)))
+        if (data.optBoolean("znKernelUmountSyncedThisBoot")) {
+            text(box, getString(R.string.ksu_counts, data.optInt("znKernelUmountTotal"),
+                data.optInt("znKernelUmountAdded"), data.optInt("znKernelUmountAlready"),
+                data.optInt("znKernelUmountFailed")))
+        }
+        if (enabled) text(box, getString(R.string.ksu_scope))
     }
 
     private fun diagnosticPage() {

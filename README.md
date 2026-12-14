@@ -1,10 +1,10 @@
 # App Isolation Tools
 
-**ブートローダーをロックしたまま使う一時 root（Locked Bootloader／未 BLU）専用**の Android アプリです。対象 APK の改変や対象アプリへのフックを行わず、Zygisk モジュールの読み込み制御と `StrictClean` によるマウント環境の分離を組み合わせ、**最強クラスの root 隠蔽を目指す設計**です。
+**ブートローダーをロックしたまま使う一時 root（Locked Bootloader／未 BLU）専用**の Android アプリです。アプリごとの分離設定を管理し、システム側のエンジンやモジュールの稼働状況を確認できます。
 
 ## 特徴
 
-- **最強クラスの root 隠蔽を目指すアプリ単位の分離**。対応版 OnyxZygisk は、選んだアプリの通常プロセスと隔離プロセスで Zygisk モジュール（Classic・FN）の読み込みを完全にスキップします。Zygisk Next では専用の分離モジュールを読み込んでマウント環境を分離します。
+- **アプリ単位の分離**。対応版 OnyxZygisk は、選んだアプリの通常プロセスと隔離プロセスで Zygisk モジュール（Classic・FN）の読み込みをスキップします。Zygisk Next では専用の分離モジュールを読み込んでマウント環境を分離します。
 - **`StrictClean` によるマウント環境の分離**。通常の DenyList では残ることがある Hybrid Mount の `/system/lib64`・`/vendor/lib64` の OverlayFS や、`/adb/*` のうち root 関連と識別したマウントも対象です。`parent_id` からマウントツリーの深さを求め、子から親の順に切り離します。最大 3 パスの処理後に再走査し、対象が完全に切り離されたかを検証します。
 - **対象アプリの処理を維持**。APK の改変、Java・JNI・ネイティブ関数のフック、検査結果の置き換えは行いません。管理アプリには通信権限や常駐サービスがありません。
 
@@ -14,6 +14,18 @@
 - 一時 root（Locked Bootloader／未 BLU）専用です。ブートローダーをアンロック済みの端末（BLU）は対象外です。
 - Zygisk Next または OnyxZygisk v1.09 が必要です。両方が有効な場合は OnyxZygisk を優先します。
 - 管理対象は所有者ユーザーのアプリです。機種ごとの動作や対象アプリでの結果は個別に確認してください。
+
+## バックエンドごとの違いと性能差
+
+| バックエンド | 分離の仕組み | 適用範囲と注意点 |
+| --- | --- | --- |
+| 改造版 OnyxZygisk v1.09 | 本プロジェクトでフォークしたエンジンがモジュールの読み込みと `StrictClean` を制御します。 | 管理アプリで選んだアプリの通常プロセスと隔離プロセスが対象です。他のアプリの設定は変更しません。 |
+| Zygisk Next 本体未改造・KernelSU 連携 | DenyList の強制と、KernelSU 側のマウント分離にはそれぞれ別の適用範囲があります。 | KernelSU で「モジュールをアンマウント」が有効な全非 root アプリがマウント分離の対象です。選択外のアプリでも GPU ドライバや音質モジュールが使えなくなる場合があります。 |
+| Zygisk Next 本体未改造・アプリ単位のコンパニオン | `app_isolation_zn` が `policy.v1` に従って `StrictClean` を実行します。 | 分離対象は選択したアプリです。他の Zygisk モジュールの読み込みは各モジュールの設定にも依存します。 |
+
+「診断」では Zygisk Next の `memory_type`、`linker`、DenyList と、KernelSU の今回の起動中の同期件数を確認できます。**KernelSU 連携は状態の表示のみ**で、このアプリから登録や解除は行いません。同期件数はマウントの登録記録です。特定のアプリでの分離結果やモジュールの読み込み有無は証明できません。
+
+同じ端末・アプリ・モジュール構成での起動時間やメモリ使用量の比較値はありません。表は適用範囲の違いを示しており、性能の優劣や遮断率を保証するものではありません。
 
 ## 初回の準備
 
@@ -40,7 +52,7 @@ DenyList の強制が有効だと、リスト内のアプリで分離モジュ�
 
 ## 制約事項
 
-**一時 root（未 BLU）専用です。** BLU 端末では、ハードウェアに裏付けられた [Android の Key Attestation](https://source.android.com/docs/security/features/keystore/attestation) の `RootOfTrust` に含まれる `deviceLocked` や `verifiedBootState` から、検証側がアンロック状態を判別できます。モジュールとマウントの分離ではこの証明を変更できず、アンロック状態を隠しきれません。
+**一時 root（Locked Bootloader／未 BLU）専用です。** BLU 端末では、ハードウェアに裏付けられた [Android の Key Attestation](https://source.android.com/docs/security/features/keystore/attestation) の `RootOfTrust` に含まれる `deviceLocked` や `verifiedBootState` から、検証側がアンロック状態を判別できます。モジュールとマウントの分離ではこの証明を変更できず、アンロック状態を隠しきれません。
 
 未 BLU 端末でも、すべての root の痕跡が消えることや、個別のアプリの検査に通ることは保証しません。
 

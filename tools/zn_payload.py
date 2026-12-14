@@ -6,7 +6,10 @@ from zipfile import ZipFile
 
 MODULE_ID = "app_isolation_zn"
 ZIP_NAME = MODULE_ID + ".zip"
+MAX_METADATA = 4096
 MAX_ZIP = 8 * 1024 * 1024
+MAX_EXPANDED = 16 * 1024 * 1024
+BINARIES = {"zygisk/arm64-v8a.so": "sha256.so", "bin/zn-umount-sync": "sha256.sync"}
 
 
 def check(condition, message):
@@ -24,7 +27,7 @@ def read_entry(archive, name, limit):
 
 
 def verify_zn(metadata, payload, source):
-    check(0 < len(metadata) <= 4096 and 0 < len(payload) <= MAX_ZIP, "サイズの上限を超えています")
+    check(0 < len(metadata) <= MAX_METADATA and 0 < len(payload) <= MAX_ZIP, "サイズの上限を超えています")
     props = {}
     for line in metadata.decode().splitlines():
         if not line.strip():
@@ -37,14 +40,18 @@ def verify_zn(metadata, payload, source):
     check(re.fullmatch(r"[0-9]+", props["versionCode"]) and 0 < int(props["versionCode"]) <= 2147483647,
           "版番号が不正です")
     check(re.fullmatch(r"[0-9a-f]{40}", source) and props["source"] == source, "ZN のソース版が一致しません")
+    for key in ("sha256.zip", *BINARIES.values()):
+        check(re.fullmatch(r"[0-9a-f]{64}", props.get(key, "")), key + " が未指定または不正です")
     check(hashlib.sha256(payload).hexdigest() == props["sha256.zip"], "ZIP のハッシュが一致しません")
     with ZipFile(io.BytesIO(payload)) as archive:
         entries = archive.infolist()
-        check(len(entries) <= 128 and sum(item.file_size for item in entries) <= 16 * 1024 * 1024,
+        check(len(entries) <= 128 and sum(item.file_size for item in entries) <= MAX_EXPANDED,
               "展開サイズまたは項目数が上限を超えています")
         check(all(not item.filename.startswith("/") and ".." not in item.filename.split("/") for item in entries),
               "ZIP 内のパスが不正です")
-        data = read_entry(archive, "zygisk/arm64-v8a.so", 16 * 1024 * 1024)
-    check(hashlib.sha256(data).hexdigest() == props["sha256.so"], "共有ライブラリのハッシュが一致しません")
-    check(data[:6] == b"\x7fELF\x02\x01" and data[18:20] == b"\xb7\x00", "AArch64 ELF64 が必要です")
-    check(source[:7].encode() in data, "共有ライブラリにソース版がありません")
+        for name, key in BINARIES.items():
+            data = read_entry(archive, name, MAX_EXPANDED)
+            check(hashlib.sha256(data).hexdigest() == props[key], name + " のハッシュが一致しません")
+            check(len(data) >= 64 and data[:6] == b"\x7fELF\x02\x01" and data[18:20] == b"\xb7\x00",
+                  name + " は AArch64 ELF64 ではありません")
+            check(source[:7].encode() in data, name + " にソース版がありません")

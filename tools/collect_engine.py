@@ -4,7 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-from zn_payload import MAX_ZIP, MODULE_ID, ZIP_NAME, verify_zn
+from zn_payload import MAX_METADATA, MAX_ZIP, MODULE_ID, ZIP_NAME, verify_zn
 import subprocess
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,7 +26,7 @@ def main():
     output = ROOT / "app/src/main/assets/engine"
     build = engine / "zn-module/build"
     with (build / "zn.properties").open("rb") as stream:
-        metadata = stream.read(4097)
+        metadata = stream.read(MAX_METADATA + 1)
     with (build / ZIP_NAME).open("rb") as stream:
         payload = stream.read(MAX_ZIP + 1)
     verify_zn(metadata, payload, source)

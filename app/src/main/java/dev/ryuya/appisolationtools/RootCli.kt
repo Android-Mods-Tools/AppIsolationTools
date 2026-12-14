@@ -18,7 +18,8 @@ object RootCli {
     private val zn = File("/data/adb/modules/zygisksu")
     private val installedModule = File("/data/adb/modules/$ZN_ID")
     private val pendingModule = File("/data/adb/modules_update/$ZN_ID")
-    private val managers = listOf("/data/adb/ksu/bin/ksud", "/data/adb/ap/bin/apd")
+    private const val KSUD = "/data/adb/ksu/bin/ksud"
+    private val managers = listOf(KSUD, "/data/adb/ap/bin/apd")
     private val magisk = listOf("/system/bin/magisk", "/debug_ramdisk/magisk", "/sbin/magisk")
     private val policy = File(root, "policy.v1")
     private var targetPackage = IsolationPolicy.TARGET
@@ -125,21 +126,37 @@ object RootCli {
         return command(binary.path, *args)
     }
 
-    private fun metadata(file: File): String? {
+    private fun metadata(file: File, limit: Int = 4096): String? {
         if (Files.notExists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) return null
         require(Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS))
-        return readBounded(file, 4096)
+        return readBounded(file, limit)
     }
 
     private fun bootId() = readBounded(File("/proc/sys/kernel/random/boot_id"), 4096).trim()
 
-    private fun znState(bundled: ZnManifest, backend: String, boot: String, status: ZygiskNextStatus?): ZnModuleState {
+    private fun kernelUmountState(boot: String): KernelUmountState {
+        val binary = File(KSUD)
+        val feature = if (Files.isRegularFile(binary.toPath(), LinkOption.NOFOLLOW_LINKS) && binary.canExecute()) {
+            runCatching { parseKsuFeature(command(KSUD, "feature", "get", "kernel_umount")) }.getOrNull()
+        } else null
+        val enabled = File(root, "zn-kernel-umount.enabled")
+        val record = runCatching { metadata(File(root, "zn-kernel-umount.status"), 64 * 1024) }.getOrNull()
+        return parseKernelUmountStatus(record.orEmpty(), boot).copy(
+            supported = feature != null, featureEnabled = feature == true,
+            optInEnabled = Files.isRegularFile(enabled.toPath(), LinkOption.NOFOLLOW_LINKS),
+        )
+    }
+
+    private fun znState(
+        bundled: ZnManifest?, backend: String, boot: String, status: ZygiskNextStatus?,
+        kernelUmount: KernelUmountState = KernelUmountState(),
+    ): ZnModuleState {
         val text = metadata(File(root, "zn-companion.status")).orEmpty()
         val pid = text.field("pid").toIntOrNull()
         val live = pid != null && pid > 1 && File("/proc/$pid").isDirectory
         fun properties(dir: File) = if (isModuleActive(dir)) metadata(File(dir, "module.prop")) else null
         return ZnModuleState.evaluate(
-            bundled, backend, properties(installedModule), properties(pendingModule), text, boot, live, status,
+            bundled, backend, properties(installedModule), properties(pendingModule), text, boot, live, status, kernelUmount,
         )
     }
 
@@ -327,7 +344,10 @@ object RootCli {
             if (znActive) metadata(File(zn, "module.prop")).orEmpty() else "",
             if (znActive) runCatching { znCommand("status") }.getOrDefault("") else "",
         )
-        val znState = znState(ZnManifest.fromApk(apk), backend, boot, status)
+        val kernel = if (backend == "zygisk_next") kernelUmountState(boot) else KernelUmountState()
+        // 旧形式の内蔵版は更新に使わず、診断と導入済みモジュールの削除は利用可能にする。
+        val znManifest = runCatching { ZnManifest.fromApk(apk) }.getOrNull()
+        val znState = znState(znManifest, backend, boot, status, kernel)
         val removalPending = Files.exists(File(installedModule, "remove").toPath(), LinkOption.NOFOLLOW_LINKS)
         val enabled = rules.any { it.packageName == targetPackage && it.uid == targetUid }
         val observations = JSONArray()
@@ -358,6 +378,13 @@ object RootCli {
             .put("onyxVersion", if (onyxActive) metadata(File(module, "module.prop")).orEmpty().field("version") else "")
             .put("isolatedPackages", JSONArray(rules.map { it.packageName }))
             .put("znVersion", status.version).put("znEnforceDenylist", status.enforceDenylist)
+            .put("znMemoryType", status.memoryType).put("znLinker", status.linker)
+            .put("ksuKernelUmountSupported", kernel.supported).put("ksuKernelUmountFeatureEnabled", kernel.featureEnabled)
+            .put("znKernelUmountEnabled", kernel.optInEnabled).put("znKernelUmountActive", kernel.active)
+            .put("znKernelUmountSyncedThisBoot", kernel.syncedThisBoot)
+            .put("znKernelUmountTotal", kernel.totalTargets).put("znKernelUmountAdded", kernel.addedCount)
+            .put("znKernelUmountAlready", kernel.alreadyCount).put("znKernelUmountFailed", kernel.failedCount)
+            .put("znMode", znState.mode)
             .put("znInjectState", status.injectState).put("znRootStatus", status.rootStatus)
             .put("znModuleLoaded", status.znModuleLoaded)
             .put("znInstalled", znState.installed).put("znPendingUpdate", znState.pendingUpdate)
