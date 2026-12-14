@@ -257,6 +257,79 @@ class SusfsStateTest {
         assertThrows(IllegalArgumentException::class.java) { formatSusfsPathCommand("clear", firstPath) }
     }
 
+    @Test fun preservesSafeDirectoryModesAndRepairsUnsafeModes() {
+        val defaults = mapOf(
+            firstPath to 0x1c0,
+            secondPath to 0x16d,
+            OWN_SUSFS_PATHS[2] to 0x1ed,
+            OWN_SUSFS_PATHS[3] to 0x1ed,
+        )
+        for ((path, fallback) in defaults) {
+            for (safeMode in listOf(0x1c0, 0x1ed, 0x16d)) {
+                assertEquals(safeMode, safeSusfsDirectoryMode(path, safeMode))
+            }
+            for (unsafeMode in listOf(0x1ff, 0x1fd, 0x1f8, null)) {
+                assertEquals(fallback, safeSusfsDirectoryMode(path, unsafeMode))
+            }
+        }
+    }
+
+    @Test fun restoresOriginalSafeModeAfterSusfsWrite() {
+        val directory = temp.newFolder()
+        for (originalMode in listOf(0x1c0, 0x1ed)) {
+            var observedMode = originalMode
+            val restoredModes = mutableListOf<Int>()
+            RootCli.withRestoredSusfsDirectoryMode(directory.path,
+                readMode = { observedMode },
+                setMode = { _, mode -> observedMode = mode; restoredModes.add(mode) },
+            ) {
+                observedMode = 0x1ff
+                assertEquals(0x1ff, observedMode)
+            }
+            assertEquals(originalMode, observedMode)
+            assertEquals(listOf(originalMode), restoredModes)
+        }
+    }
+
+    @Test fun restoresModeWhenSusfsWriteFails() {
+        val directory = temp.newFolder()
+        var observedMode = 0x1c0
+        assertThrows(IOException::class.java) {
+            RootCli.withRestoredSusfsDirectoryMode(directory.path,
+                readMode = { observedMode },
+                setMode = { _, mode -> observedMode = mode },
+            ) {
+                observedMode = 0x1ff
+                throw IOException("書き込みに失敗しました")
+            }
+        }
+        assertEquals(0x1c0, observedMode)
+    }
+
+    @Test fun neverChangesModeThroughASymbolicLink() {
+        val directory = temp.newFolder()
+        val link = File(temp.root, "directory-link")
+        Files.createSymbolicLink(link.toPath(), directory.toPath())
+        var wrote = false
+        RootCli.withRestoredSusfsDirectoryMode(link.path,
+            readMode = { error("リンク先の権限を読んではいけません") },
+            setMode = { _, _ -> error("リンク先の権限を変えてはいけません") },
+        ) { wrote = true }
+        assertTrue(wrote)
+    }
+
+    @Test fun repairsOnlyUnsafeOwnedDirectories() {
+        val modes = mutableMapOf(firstPath to 0x1ff, secondPath to 0x16d,
+            OWN_SUSFS_PATHS[2] to 0x1fd, OWN_SUSFS_PATHS[3] to 0x1f8)
+        val restored = mutableMapOf<String, Int>()
+        RootCli.restoreOwnDirectoryModes(OWN_SUSFS_PATHS + "/data/adb/modules/other",
+            isDirectory = { it != OWN_SUSFS_PATHS[3] && it != "/data/adb/modules/other" },
+            readMode = { modes.getValue(it) },
+            setMode = { path, mode -> restored[path] = mode; modes[path] = mode },
+        )
+        assertEquals(mapOf(firstPath to 0x1c0, OWN_SUSFS_PATHS[2] to 0x1ed), restored)
+    }
+
     @Test fun restoresOnlyOwnedEntriesFromTheSameBoot() {
         val encoded = encodeSusfsSyncStatus("boot-a", listOf(secondPath, firstPath, secondPath, "/other"))
         assertEquals("api=1\nboot=boot-a\nadded=$secondPath\nadded=$firstPath\n", encoded)
@@ -310,6 +383,20 @@ class SusfsStateTest {
         assertEquals(listOf("add $firstPath\n", "del $firstPath\n"), commands)
         assertFalse(optIn.exists())
         assertFalse(status.exists())
+    }
+
+    @Test fun repairsRegisteredDirectoriesAcrossProtectionOperations() {
+        val node = temp.newFile()
+        val optIn = File(temp.root, "susfs-protect.enabled")
+        val status = File(temp.root, "susfs-sync.status")
+        val current = controlState(listOf(firstPath, secondPath), optedIn = true)
+        val calls = mutableListOf<Collection<String>>()
+        val restoreModes: (Collection<String>) -> Unit = { calls.add(it.toList()) }
+        val writer: (File, String, String) -> Unit = { _, _, _ -> error("登録済みパスを再登録してはいけません") }
+        RootCli.enableSusfsProtection(node, optIn, status, "boot-a", current, {}, writer, restoreModes)
+        RootCli.syncSusfsProtection(false, node, status, "boot-a", current, {}, writer, restoreModes)
+        RootCli.disableSusfsProtection(node, optIn, status, "boot-a", current, {}, writer, restoreModes)
+        assertEquals(List(3) { current.existingOwnPaths }, calls)
     }
 
     @Test fun resyncsOptedInPathsAfterRebootAndRejectsUnavailableControl() {

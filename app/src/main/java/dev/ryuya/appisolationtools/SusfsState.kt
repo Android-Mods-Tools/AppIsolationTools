@@ -17,6 +17,17 @@ internal fun formatSusfsPathCommand(action: String, path: String): String {
     return "$action $path\n"
 }
 
+internal fun safeSusfsDirectoryMode(path: String, observedMode: Int?): Int {
+    val fallback = when (path) {
+        "/data/adb/app-isolation-tools" -> 0x1c0 // 8 進数の 0700
+        "/data/adb/onyxzygisk" -> 0x16d // 8 進数の 0555
+        else -> 0x1ed // 8 進数の 0755
+    }
+    val mode = observedMode?.and(0x1ff) ?: return fallback
+    // 既にグループまたはその他に書き込み権限がある場合は安全な既定値へ修復する。
+    return if ((mode and 0x12) != 0) fallback else mode
+}
+
 internal fun encodeSusfsSyncStatus(bootId: String, addedPaths: Collection<String>): String {
     require(bootId.isNotBlank() && bootId.none { it == '\n' || it == '\r' })
     return buildString {

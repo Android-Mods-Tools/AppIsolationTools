@@ -225,7 +225,39 @@ object RootCli {
     internal fun writeSusfsPathCommand(pathNode: File, action: String, path: String) {
         val payload = formatSusfsPathCommand(action, path)
         require(Files.isRegularFile(pathNode.toPath(), LinkOption.NOFOLLOW_LINKS)) { "SUSFS 制御ノードが無効です" }
-        FileOutputStream(pathNode).use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+        withRestoredSusfsDirectoryMode(path) {
+            FileOutputStream(pathNode).use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+        }
+    }
+
+    internal fun withRestoredSusfsDirectoryMode(
+        path: String,
+        isDirectory: (String) -> Boolean = { Files.isDirectory(File(it).toPath(), LinkOption.NOFOLLOW_LINKS) },
+        readMode: (String) -> Int = { Os.lstat(it).st_mode and 0x1ff },
+        setMode: (String, Int) -> Unit = { target, mode -> Os.chmod(target, mode) },
+        write: () -> Unit,
+    ) {
+        val targetMode = if (isDirectory(path)) safeSusfsDirectoryMode(path, readMode(path)) else null
+        try {
+            write()
+        } finally {
+            if (targetMode != null && isDirectory(path)) setMode(path, targetMode)
+        }
+    }
+
+    internal fun restoreOwnDirectoryModes(
+        paths: Collection<String>,
+        isDirectory: (String) -> Boolean = { Files.isDirectory(File(it).toPath(), LinkOption.NOFOLLOW_LINKS) },
+        readMode: (String) -> Int = { Os.lstat(it).st_mode and 0x1ff },
+        setMode: (String, Int) -> Unit = { target, mode -> Os.chmod(target, mode) },
+    ) {
+        for (path in paths) {
+            if (path !in OWN_SUSFS_PATHS || !isDirectory(path)) continue
+            val observedMode = readMode(path)
+            if ((observedMode and 0x12) != 0 && isDirectory(path)) {
+                setMode(path, safeSusfsDirectoryMode(path, observedMode))
+            }
+        }
     }
 
     private fun addMissingSusfsPaths(
@@ -256,10 +288,15 @@ object RootCli {
         current: SusfsState = susfsState(),
         prepare: (File) -> Unit = ::preparePrivateFile,
         writeCommand: (File, String, String) -> Unit = ::writeSusfsPathCommand,
+        restoreModes: (Collection<String>) -> Unit = { restoreOwnDirectoryModes(it) },
     ) {
         require(current.canToggleProtect) { "LKM 型 SUSFS のパス保護制御が利用できません" }
-        atomicWrite(optInFile, "api=1\n".toByteArray(), prepare)
-        addMissingSusfsPaths(pathNode, syncStatusFile, boot, current, prepare, writeCommand)
+        try {
+            atomicWrite(optInFile, "api=1\n".toByteArray(), prepare)
+            addMissingSusfsPaths(pathNode, syncStatusFile, boot, current, prepare, writeCommand)
+        } finally {
+            restoreModes(current.existingOwnPaths)
+        }
     }
 
     internal fun disableSusfsProtection(
@@ -270,24 +307,29 @@ object RootCli {
         current: SusfsState = susfsState(),
         prepare: (File) -> Unit = ::preparePrivateFile,
         writeCommand: (File, String, String) -> Unit = ::writeSusfsPathCommand,
+        restoreModes: (Collection<String>) -> Unit = { restoreOwnDirectoryModes(it) },
     ) {
-        if (regularFileExists(optInFile)) check(optInFile.delete()) { "SUSFS 保護設定を削除できません" }
-        val previousAdded = parseSusfsSyncAdded(metadata(syncStatusFile).orEmpty(), boot)
-        if (!current.canToggleProtect) return
-        val remaining = previousAdded.filter { it in current.protectedOwnPaths }.toMutableSet()
         try {
-            for (path in remaining.toList()) {
-                writeCommand(pathNode, "del", path)
-                remaining.remove(path)
-                if (remaining.isNotEmpty()) {
-                    atomicWrite(syncStatusFile, encodeSusfsSyncStatus(boot, remaining).toByteArray(), prepare)
+            if (regularFileExists(optInFile)) check(optInFile.delete()) { "SUSFS 保護設定を削除できません" }
+            val previousAdded = parseSusfsSyncAdded(metadata(syncStatusFile).orEmpty(), boot)
+            if (!current.canToggleProtect) return
+            val remaining = previousAdded.filter { it in current.protectedOwnPaths }.toMutableSet()
+            try {
+                for (path in remaining.toList()) {
+                    writeCommand(pathNode, "del", path)
+                    remaining.remove(path)
+                    if (remaining.isNotEmpty()) {
+                        atomicWrite(syncStatusFile, encodeSusfsSyncStatus(boot, remaining).toByteArray(), prepare)
+                    }
                 }
+            } catch (failure: Exception) {
+                atomicWrite(syncStatusFile, encodeSusfsSyncStatus(boot, remaining).toByteArray(), prepare)
+                throw failure
             }
-        } catch (failure: Exception) {
-            atomicWrite(syncStatusFile, encodeSusfsSyncStatus(boot, remaining).toByteArray(), prepare)
-            throw failure
+            if (regularFileExists(syncStatusFile)) check(syncStatusFile.delete()) { "SUSFS 同期記録を削除できません" }
+        } finally {
+            restoreModes(current.existingOwnPaths)
         }
-        if (regularFileExists(syncStatusFile)) check(syncStatusFile.delete()) { "SUSFS 同期記録を削除できません" }
     }
 
     internal fun syncSusfsProtection(
@@ -298,11 +340,16 @@ object RootCli {
         current: SusfsState = susfsState(),
         prepare: (File) -> Unit = ::preparePrivateFile,
         writeCommand: (File, String, String) -> Unit = ::writeSusfsPathCommand,
+        restoreModes: (Collection<String>) -> Unit = { restoreOwnDirectoryModes(it) },
     ) {
         require(current.canToggleProtect) { "LKM 型 SUSFS のパス保護制御が利用できません" }
         if (automatic) require(current.needsSync) { "SUSFS 保護の状態が変わりました" }
-        if (!current.optInEnabled) return
-        addMissingSusfsPaths(pathNode, syncStatusFile, boot, current, prepare, writeCommand)
+        try {
+            if (!current.optInEnabled) return
+            addMissingSusfsPaths(pathNode, syncStatusFile, boot, current, prepare, writeCommand)
+        } finally {
+            restoreModes(current.existingOwnPaths)
+        }
     }
 
     private fun znState(
