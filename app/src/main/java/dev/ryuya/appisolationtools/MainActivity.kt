@@ -127,7 +127,15 @@ class MainActivity : AppCompatActivity() {
         body.removeAllViews()
         progress.visibility = if (state.loading) View.VISIBLE else View.GONE
         if (selectedPage == 0) state.data?.let(::banners)
-        state.error?.let { text(card(), getString(R.string.error_detail, it)) }
+        if (state.rootUnavailable) {
+            val box = card(Material.attr.colorErrorContainer)
+            text(box, getString(R.string.root_unavailable_title), Material.style.TextAppearance_Material3_TitleMedium,
+                Material.attr.colorOnErrorContainer)
+            text(box, getString(R.string.root_unavailable_detail), ink = Material.attr.colorOnErrorContainer)
+            button(box, R.string.refresh) { model.perform() }
+        } else {
+            state.error?.let { text(card(), getString(R.string.error_detail, it)) }
+        }
         when (selectedPage) {
             0 -> targetPage()
             1 -> diagnosticPage()

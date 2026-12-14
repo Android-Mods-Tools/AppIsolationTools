@@ -44,6 +44,8 @@
     <string name="licenses">Open-source licenses</string>
     <string name="back">Back</string>
     <string name="error_detail">Could not complete the operation.\n%1$s</string>
+    <string name="root_unavailable_title">Root access unavailable</string>
+    <string name="root_unavailable_detail">Unable to obtain root access. Grant superuser permission to this app in your root manager (such as KernelSU), then try again.</string>
     <string name="user_apps">User apps</string>
     <string name="filter_isolated">Isolated (%1$d)</string>
     <string name="all_apps">All</string>

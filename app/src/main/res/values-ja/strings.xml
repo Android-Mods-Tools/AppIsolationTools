@@ -44,6 +44,8 @@
     <string name="licenses">オープンソースライセンス</string>
     <string name="back">戻る</string>
     <string name="error_detail">操作を完了できませんでした。\n%1$s</string>
+    <string name="root_unavailable_title">Root権限がありません</string>
+    <string name="root_unavailable_detail">Root権限を確認できませんでした。KernelSUなどのRoot管理アプリで、このアプリへのスーパーユーザー権限を許可してからもう一度確認してください。</string>
     <string name="user_apps">ユーザーアプリ</string>
     <string name="filter_isolated">分離中 (%1$d)</string>
     <string name="all_apps">すべて</string>

@@ -5,17 +5,20 @@ import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.MutableLiveData
 import org.json.JSONObject
+import java.io.IOException
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.ScheduledFuture
 
 data class IsolationState(
     val loading: Boolean = false,
     val data: JSONObject? = null,
     val error: String? = null,
+    val rootUnavailable: Boolean = false,
     val autoStaging: Boolean = false,
     val autoStaged: Boolean = false,
     val autoUpdatingZn: Boolean = false,
@@ -23,6 +26,27 @@ data class IsolationState(
     val autoSyncingSusfs: Boolean = false,
     val autoSyncedSusfs: Boolean = false,
 )
+
+internal class RootUnavailableException : IllegalStateException("Root unavailable")
+
+private fun rootResponseJson(output: String): JSONObject? = output.lineSequence()
+    .map(String::trim)
+    .filter { it.startsWith('{') }
+    .mapNotNull { runCatching { JSONObject(it) }.getOrNull() }
+    .lastOrNull()
+
+internal fun isRootUnavailableFailure(exitCode: Int?, timedOut: Boolean, output: String): Boolean {
+    if (timedOut || exitCode == null || exitCode == 0) return false
+    val json = rootResponseJson(output)
+    if (json?.has("ok") == true && !json.optBoolean("ok")) {
+        return json.optString("error") == "Root is required"
+    }
+    if (output.isBlank()) return true
+    val normalizedOutput = output.lowercase(java.util.Locale.ROOT)
+    if (listOf("permission denied", "not found", "inaccessible", "no such file",
+            "operation not permitted", "not allowed", "denied").any(normalizedOutput::contains)) return true
+    return json == null && exitCode in setOf(126, 127, 13, 1)
+}
 
 /** 操作を開始する前に試行を記録し、失敗時にも同一セッションで再試行しない。 */
 internal class SessionUpdates {
@@ -77,7 +101,8 @@ class IsolationModel(application: Application) : AndroidViewModel(application) {
             "install-zn-module", "uninstall-zn-module", "zn-denylist-umount", "reboot-device",
             "susfs-enable", "susfs-disable", "susfs-sync"))
         val previous = state.value ?: IsolationState()
-        state.value = previous.copy(loading = true, error = null, autoStaged = false, autoUpdatedZn = false,
+        state.value = previous.copy(loading = true, error = null, rootUnavailable = false,
+            autoStaged = false, autoUpdatedZn = false,
             autoSyncedSusfs = false)
         val apk = getApplication<Application>().applicationInfo.sourceDir
         val selectedTarget = targetPackage
@@ -105,7 +130,10 @@ class IsolationModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     IsolationState(data = result)
                 }
-            }.getOrElse { IsolationState(data = lastData, error = it.message ?: it.javaClass.simpleName) }
+            }.getOrElse {
+                if (it is RootUnavailableException) IsolationState(data = lastData, rootUnavailable = true)
+                else IsolationState(data = lastData, error = it.message ?: it.javaClass.simpleName)
+            }
             if (!closed) state.postValue(next)
         }
     }
@@ -123,19 +151,38 @@ class IsolationModel(application: Application) : AndroidViewModel(application) {
             if (automatic) " --auto" else ""
         val process = synchronized(current) {
             check(!closed)
-            ProcessBuilder("su", "-c", command).redirectErrorStream(true).start().also(current::set)
+            try {
+                ProcessBuilder("su", "-c", command).redirectErrorStream(true).start().also(current::set)
+            } catch (_: IOException) {
+                throw RootUnavailableException()
+            }
         }
         var timeout: ScheduledFuture<*>? = null
+        val timedOut = AtomicBoolean(false)
         try {
-            timeout = watchdog.schedule({ process.destroyForcibly() }, 35, TimeUnit.SECONDS)
+            timeout = watchdog.schedule({ timedOut.set(true); process.destroyForcibly() }, 35, TimeUnit.SECONDS)
             val text = process.inputStream.use { input ->
                 val data = input.readNBytes(131073)
                 require(data.size <= 131072) { "Root response is too large" }
                 data.toString(Charsets.UTF_8)
             }
-            check(process.waitFor(1, TimeUnit.SECONDS) && process.exitValue() == 0) { "Root permission denied or operation timed out" }
-            val json = JSONObject(requireNotNull(text.lineSequence().lastOrNull { it.startsWith('{') }))
-            check(json.optBoolean("ok")) { json.optString("error", "Root operation failed") }
+            val exited = process.waitFor(1, TimeUnit.SECONDS)
+            if (!exited || timedOut.get()) error("Operation timed out")
+            val exitCode = process.exitValue()
+            if (exitCode != 0) {
+                if (isRootUnavailableFailure(exitCode, false, text)) throw RootUnavailableException()
+                val failure = rootResponseJson(text)
+                if (failure?.has("ok") == true && !failure.optBoolean("ok")) {
+                    if (failure.optString("error") == "Root is required") throw RootUnavailableException()
+                    error(failure.optString("error", "Root operation failed"))
+                }
+                error("Root command failed (exit $exitCode)")
+            }
+            val json = rootResponseJson(text) ?: error("Root response is missing")
+            if (!json.optBoolean("ok")) {
+                if (json.optString("error") == "Root is required") throw RootUnavailableException()
+                error(json.optString("error", "Root operation failed"))
+            }
             return json
         } finally {
             timeout?.cancel(false)
