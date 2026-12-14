@@ -16,7 +16,6 @@ object RootCli {
     private val root = File("/data/adb/app-isolation-tools")
     private val module = File("/data/adb/modules/onyxzygisk")
     private val zn = File("/data/adb/modules/zygisksu")
-    private val znDaemon = File(zn, "bin/zygiskd")
     private val installedModule = File("/data/adb/modules/$ZN_ID")
     private val pendingModule = File("/data/adb/modules_update/$ZN_ID")
     private val managers = listOf("/data/adb/ksu/bin/ksud", "/data/adb/ap/bin/apd")
@@ -106,9 +105,24 @@ object RootCli {
         else -> "none"
     }
 
+    internal fun resolveZnBinary(znDir: File): File {
+        val bin = File(znDir, "bin")
+        require(Files.isDirectory(znDir.toPath(), LinkOption.NOFOLLOW_LINKS))
+        require(Files.isDirectory(bin.toPath(), LinkOption.NOFOLLOW_LINKS))
+        // 1.5.3 の zygiskd はリンク。zygiskd64 が存在しない場合だけ旧名の実体を許可する。
+        val daemon64 = File(bin, "zygiskd64")
+        val binary = if (Files.notExists(daemon64.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            File(bin, "zygiskd")
+        } else daemon64
+        require(Files.isRegularFile(binary.toPath(), LinkOption.NOFOLLOW_LINKS) && binary.canExecute()) {
+            "Zygisk Next の実行ファイルが無効です"
+        }
+        return binary
+    }
+
     private fun znCommand(vararg args: String): String {
-        require(znDaemon.isFile && znDaemon.canExecute() && !Files.isSymbolicLink(znDaemon.toPath()))
-        return command(znDaemon.path, "znctl", *args)
+        val binary = resolveZnBinary(zn)
+        return command(binary.path, *args)
     }
 
     private fun metadata(file: File): String? {

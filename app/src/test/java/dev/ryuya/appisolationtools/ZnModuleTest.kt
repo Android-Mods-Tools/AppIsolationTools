@@ -6,9 +6,69 @@ import java.nio.file.Files
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class ZnModuleTest {
+    @get:Rule val temp = TemporaryFolder()
+
+    private fun executable(dir: File, name: String) = File(dir, name).apply {
+        check(createNewFile() && setExecutable(true))
+    }
+
+    @Test fun prefersZnDaemon64EvenWithAnExecutableFallback() {
+        val bin = temp.newFolder("bin")
+        val daemon = executable(bin, "zygiskd64")
+        assertEquals(daemon, RootCli.resolveZnBinary(temp.root))
+        executable(bin, "zygiskd")
+        assertEquals(daemon, RootCli.resolveZnBinary(temp.root))
+    }
+
+    @Test fun selectsZnDaemon64WithRelativeSymlinkAsIn153() {
+        val bin = temp.newFolder("bin")
+        val daemon = executable(bin, "zygiskd64")
+        Files.createSymbolicLink(File(bin, "zygiskd").toPath(), File("./zygiskd64").toPath())
+        assertEquals(daemon, RootCli.resolveZnBinary(temp.root))
+    }
+
+    @Test fun fallsBackOnlyWhenZnDaemon64IsAbsent() {
+        val bin = temp.newFolder("bin")
+        val fallback = executable(bin, "zygiskd")
+        assertEquals(fallback, RootCli.resolveZnBinary(temp.root))
+        val daemon = File(bin, "zygiskd64")
+        assertTrue(daemon.createNewFile())
+        assertThrows(IllegalArgumentException::class.java) { RootCli.resolveZnBinary(temp.root) }
+        Files.delete(daemon.toPath())
+        Files.createSymbolicLink(daemon.toPath(), File("missing").toPath())
+        assertThrows(IllegalArgumentException::class.java) { RootCli.resolveZnBinary(temp.root) }
+    }
+
+    @Test fun rejectsZnSymlinkEvenWhenItPointsInsideBin() {
+        val bin = temp.newFolder("bin")
+        val other = executable(bin, "other")
+        Files.createSymbolicLink(File(bin, "zygiskd").toPath(), other.toPath())
+        assertThrows(IllegalArgumentException::class.java) { RootCli.resolveZnBinary(temp.root) }
+    }
+
+    @Test fun rejectsEitherZnBinaryLinkedOutsideBin() {
+        val bin = temp.newFolder("bin")
+        val outside = executable(temp.root, "outside")
+        for (name in listOf("zygiskd64", "zygiskd")) {
+            val link = Files.createSymbolicLink(File(bin, name).toPath(), outside.toPath())
+            assertThrows(IllegalArgumentException::class.java) { RootCli.resolveZnBinary(temp.root) }
+            Files.delete(link)
+        }
+    }
+
+    @Test fun rejectsLinkedZnBinDirectory() {
+        val outside = temp.newFolder("outside")
+        executable(outside, "zygiskd64")
+        val module = temp.newFolder("module")
+        Files.createSymbolicLink(File(module, "bin").toPath(), outside.toPath())
+        assertThrows(IllegalArgumentException::class.java) { RootCli.resolveZnBinary(module) }
+    }
+
     private val source = "ab12".repeat(10)
     private val so = ByteArray(64).apply {
         byteArrayOf(127, 69, 76, 70, 2, 1).copyInto(this)
