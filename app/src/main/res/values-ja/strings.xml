@@ -85,6 +85,15 @@
     <string name="companion_live">コンパニオン稼働中</string>
     <string name="state_value">%1$s：%2$s</string>
     <string name="repositories">公開ソース（AGPL-3.0）</string>
-    <string name="license_entry">%1$s\n%2$s · %3$s</string>
+    <string name="picker_summary">表示 %1$d 件・分離中 %2$d 件</string>
+    <string name="catalog_summary">登録コンポーネント数　%1$d 件</string>
+    <string name="catalog_search">名前・ID・バージョン・ライセンスで検索</string>
+    <string name="catalog_project">このアプリとエンジン</string>
+    <string name="catalog_libraries">オープンソースライブラリ</string>
+    <string name="catalog_notices">サードパーティ告知</string>
+    <string name="catalog_empty">該当するコンポーネントがありません</string>
+    <string name="license_cannot_read">ライセンス情報を読み込めませんでした。</string>
+    <string name="catalog_copied">ライセンス全文をコピーしました</string>
+    <string name="catalog_copy_failed">全文をコピーできませんでした。必要な範囲を選択してコピーしてください。</string>
     <string name="isolation_detail">設定は次回起動時に反映されます。対象の APK や検査処理は変更しません。</string>
 </resources>

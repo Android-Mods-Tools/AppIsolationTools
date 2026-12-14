@@ -85,6 +85,15 @@
     <string name="companion_live">Companion running</string>
     <string name="state_value">%1$s: %2$s</string>
     <string name="repositories">Public source code (AGPL-3.0)</string>
-    <string name="license_entry">%1$s\n%2$s · %3$s</string>
+    <string name="picker_summary">Shown: %1$d · Isolated: %2$d</string>
+    <string name="catalog_summary">Components: %1$d</string>
+    <string name="catalog_search">Search by name, ID, version, or license</string>
+    <string name="catalog_project">This app and its engine</string>
+    <string name="catalog_libraries">Open-source libraries</string>
+    <string name="catalog_notices">Third-party notices</string>
+    <string name="catalog_empty">No matching components</string>
+    <string name="license_cannot_read">Could not open the license information.</string>
+    <string name="catalog_copied">License text copied</string>
+    <string name="catalog_copy_failed">Could not copy the full text. Select a shorter passage to copy.</string>
     <string name="isolation_detail">Settings apply on the next launch. The target APK and its checks stay intact.</string>
 </resources>

@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -35,6 +36,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var progress: LinearProgressIndicator
     private var selectedPage = 0
     private var state = IsolationState()
+    private val appPicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode != RESULT_OK) return@registerForActivityResult
+        val pkg = result.data?.getStringExtra(AppPickerActivity.EXTRA_SELECTED_PACKAGE)
+            ?: return@registerForActivityResult
+        if (IsolationPolicy.validPackage(pkg) && pkg !in IsolationPolicy.PROTECTED_PACKAGES) {
+            model.selectPackage(pkg)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         DynamicColors.applyToActivityIfAvailable(this)
@@ -177,7 +186,10 @@ class MainActivity : AppCompatActivity() {
             bind(AppPickerItem(name, targetLabel, false, data?.optBoolean("enabled") == true, true), icons)
         })
         button(target, R.string.choose_app) {
-            AppPickerDialog.show(this, name, isolated, model::selectPackage)
+            appPicker.launch(Intent(this, AppPickerActivity::class.java).apply {
+                putExtra(AppPickerActivity.EXTRA_CURRENT_PACKAGE, name)
+                putExtra(AppPickerActivity.EXTRA_ISOLATED_PACKAGES, isolated.toTypedArray())
+            })
         }
         text(target, getString(when {
             data == null -> R.string.state_root_required

@@ -1,59 +1,230 @@
 package dev.ryuya.appisolationtools
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
 import android.os.Bundle
-import android.content.res.Configuration
+import android.view.Gravity
+import android.view.MenuItem
+import android.view.View
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.view.ViewCompat
+import androidx.core.view.doOnLayout
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.isVisible
+import androidx.core.widget.doAfterTextChanged
+import com.google.android.material.R as M
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.card.MaterialCardView
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.textview.MaterialTextView
-import org.json.JSONArray
+import com.google.android.material.color.DynamicColors
+import com.google.android.material.color.MaterialColors
+import com.google.android.material.divider.MaterialDivider
+import com.google.android.material.snackbar.Snackbar
+import org.json.JSONException
+import java.io.IOException
 
 class LicensesActivity : AppCompatActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+    private lateinit var toolbar: MaterialToolbar
+    private lateinit var content: LinearLayout
+    private lateinit var scroll: ScrollView
+    private var query = ""
+
+    override fun onCreate(state: Bundle?) {
+        DynamicColors.applyToActivityIfAvailable(this)
+        super.onCreate(state)
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        setContentView(root)
-        WindowCompat.getInsetsController(window, root).isAppearanceLightStatusBars =
-            resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_YES
-        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom); insets
+        setContentView(R.layout.license_screen)
+        toolbar = setupCatalogScreen()
+        content = requireViewById(R.id.catalog_content)
+        scroll = requireViewById(R.id.catalog_scroll)
+        toolbar.setTitle(R.string.licenses)
+        query = state?.getString("query").orEmpty()
+        val entries = try {
+            LicensesCatalog.parse(readAsset(LicensesCatalog.PATH))
+        } catch (_: IOException) {
+            emptyList()
+        } catch (_: JSONException) {
+            emptyList()
         }
-        root.addView(MaterialToolbar(this).apply {
-            title = getString(R.string.licenses)
-            setNavigationIcon(R.drawable.ic_back)
-            setNavigationContentDescription(R.string.back)
-            setNavigationOnClickListener { finish() }
+        val selected = intent.getStringExtra("license_id")
+        val item = entries.find { it.id == selected }
+        when {
+            item != null -> reader(item)
+            entries.isEmpty() || selected != null -> content.addView(label(getString(R.string.license_cannot_read)))
+            else -> index(entries)
+        }
+        if (state != null) scroll.doOnLayout { scroll.scrollTo(0, state.getInt("offset")) }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("query", query)
+        outState.putInt("offset", scroll.scrollY)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun index(entries: List<LicenseEntry>) {
+        content.addView(label(getString(R.string.catalog_summary, entries.size)))
+        val results = column()
+        val empty = label(getString(R.string.catalog_empty)).apply {
+            gravity = Gravity.CENTER
+            minimumHeight = dp(120)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        layoutInflater.inflate(R.layout.license_search, content, true)
+        val search = content.requireViewById<EditText>(R.id.catalog_query)
+        search.setText(query)
+        content.addView(results)
+        content.addView(empty, LinearLayout.LayoutParams(-1, -2, 1f))
+
+        val groups = entries.groupBy { it.section }
+        val filters = LicenseSection.entries.mapNotNull { type ->
+            val items = groups[type] ?: return@mapNotNull null
+            val heading = when (type) {
+                LicenseSection.PROJECT -> R.string.catalog_project
+                LicenseSection.LIBRARIES -> R.string.catalog_libraries
+                LicenseSection.NOTICES -> R.string.catalog_notices
+            }
+            section(results, heading, items)
+        }
+        fun filter() {
+            // 一致したセクションの後も、残りのセクションを必ず更新する。
+            empty.isVisible = filters.count { it(query) } == 0
+        }
+        search.doAfterTextChanged {
+            query = it.toString()
+            scroll.scrollTo(0, 0)
+            filter()
+        }
+        filter()
+    }
+
+    // 入力のたびにカードを作り直さず、該当行と区切り線の表示だけを更新する。
+    private fun section(
+        parent: LinearLayout,
+        heading: Int,
+        items: List<LicenseEntry>,
+    ): (String) -> Boolean {
+        val section = column()
+        parent.addView(section)
+        section.addView(label(getString(heading)).apply {
+            setTextAppearance(M.style.TextAppearance_Material3_TitleSmall)
+            setTextColor(color(androidx.appcompat.R.attr.colorPrimary))
+            isAccessibilityHeading = true
+            setPadding(dp(8), dp(20), dp(8), dp(8))
         })
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 16, 32, 32) }
-        root.addView(ScrollView(this).apply { addView(list) })
-        val entries = JSONArray(assets.open("legal/libraries.json").bufferedReader().use { it.readText() })
-        for (i in 0 until entries.length()) {
-            val entry = entries.getJSONObject(i)
-            val label = MaterialTextView(this).apply {
-                text = getString(R.string.license_entry, entry.getString("title"), entry.optString("version"), entry.getString("license"))
-                setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyLarge)
-                setPadding(28, 26, 28, 26)
+        val group = card(section)
+        val rows = items.map { item ->
+            val divider = MaterialDivider(this).apply {
+                dividerInsetStart = dp(16)
+                dividerInsetEnd = dp(16)
             }
-            val card = MaterialCardView(this).apply {
-                addView(label)
-                isClickable = true
-                isFocusable = true
-                setOnClickListener {
-                    val license = assets.open(entry.getString("asset")).bufferedReader().use { it.readText() }
-                    val text = MaterialTextView(this@LicensesActivity).apply { this.text = license; setTextIsSelectable(true); setPadding(32, 16, 32, 16) }
-                    MaterialAlertDialogBuilder(this@LicensesActivity).setTitle(entry.getString("title"))
-                        .setView(ScrollView(this@LicensesActivity).apply { addView(text) }).setPositiveButton(android.R.string.ok, null).show()
-                }
+            group.addView(divider)
+            val view = row(group, item, false)
+            view.isFocusable = true
+            view.setOnClickListener {
+                WindowCompat.getInsetsController(window, content).hide(WindowInsetsCompat.Type.ime())
+                startActivity(Intent(this, LicensesActivity::class.java).putExtra("license_id", item.id))
             }
-            list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 16 })
+            Triple(item, divider, view)
+        }
+        return { term ->
+            var visible = false
+            for ((item, divider, view) in rows) {
+                val matches = item.matches(term)
+                divider.isVisible = matches && visible
+                view.isVisible = matches
+                visible = visible || matches
+            }
+            section.isVisible = visible
+            visible
         }
     }
+
+    private fun card(parent: LinearLayout): LinearLayout {
+        val card = MaterialCardView(this).apply {
+            radius = dp(20).toFloat()
+            strokeWidth = 0
+            cardElevation = 0f
+            clipToOutline = true
+            setCardBackgroundColor(color(M.attr.colorSurfaceContainerLow))
+        }
+        parent.addView(card, -1, -2)
+        return column().also { card.addView(it, -1, -2) }
+    }
+
+    private fun row(parent: LinearLayout, item: LicenseEntry, detail: Boolean): View {
+        val row = layoutInflater.inflate(R.layout.license_row, parent, false)
+        val title = row.requireViewById<TextView>(R.id.catalog_name)
+        title.text = item.title
+        val badge = row.requireViewById<TextView>(R.id.catalog_badge)
+        badge.text = item.license
+        val version = row.requireViewById<TextView>(R.id.catalog_version)
+        version.text = item.version
+        version.isVisible = item.version.isNotBlank()
+        val note = row.requireViewById<TextView>(R.id.catalog_note)
+        note.text = listOfNotNull(
+            item.id.takeIf { detail },
+            item.notice.takeIf { it.isNotBlank() },
+        ).joinToString("\n")
+        note.isVisible = note.text.isNotEmpty()
+        if (detail) {
+            row.foreground = null
+            row.setPadding(dp(16), dp(16), dp(16), dp(16))
+            row.requireViewById<View>(R.id.catalog_next).isVisible = false
+            title.setTextAppearance(M.style.TextAppearance_Material3_TitleLarge)
+            title.setTextColor(color(M.attr.colorOnSurface))
+            badge.backgroundTintList = android.content.res.ColorStateList.valueOf(color(M.attr.colorPrimaryContainer))
+            badge.setTextColor(color(M.attr.colorOnPrimaryContainer))
+        }
+        parent.addView(row)
+        return row
+    }
+
+    private fun reader(item: LicenseEntry) {
+        toolbar.title = item.title
+        val meta = card(content)
+        row(meta, item, true)
+        val body = layoutInflater.inflate(R.layout.license_body, content, false)
+        val text = body.requireViewById<TextView>(R.id.license_text)
+        content.addView(body)
+        val original = try {
+            readAsset(item.asset)
+        } catch (_: IOException) {
+            text.setText(R.string.license_cannot_read)
+            return
+        }
+        text.text = original
+        val copy = toolbar.menu.add(android.R.string.copy)
+        copy.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+        copy.setOnMenuItemClickListener {
+            // 長い告知文は端末のクリップボード転送上限を超えることがある。
+            val message = try {
+                val clipboard = requireNotNull(getSystemService(ClipboardManager::class.java))
+                clipboard.setPrimaryClip(ClipData.newPlainText(item.title, original))
+                R.string.catalog_copied
+            } catch (_: Exception) {
+                R.string.catalog_copy_failed
+            }
+            Snackbar.make(content, message, Snackbar.LENGTH_SHORT).show()
+            true
+        }
+    }
+
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+    private fun label(value: String) = TextView(this).apply {
+        setTextAppearance(M.style.TextAppearance_Material3_BodyMedium)
+        setTextColor(color(M.attr.colorOnSurfaceVariant))
+        text = value
+    }
+
+    private fun color(attribute: Int) = MaterialColors.getColor(this, attribute, "Licenses")
+
+    private fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun readAsset(path: String) = assets.open(path).bufferedReader().use { it.readText() }
 }
