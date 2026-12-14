@@ -121,6 +121,8 @@ class SusfsStateTest {
         assertNull(unknown.protectedPathsCount)
         assertEquals(-1, JSONObject().putSusfsState(unknown).getInt("susfsProtectedPathsCount"))
         assertEquals(0, JSONObject().putSusfsState(empty).getInt("susfsProtectedPathsCount"))
+        assertFalse(unknown.pathControlAvailable)
+        assertFalse(unknown.canToggleProtect)
     }
 
     @Test fun serializesCountsAndFeatureStatesWithoutPassingRawPaths() {
@@ -138,6 +140,10 @@ class SusfsStateTest {
         assertEquals(1, json.getInt("susfsProtectedPathsCount"))
         assertEquals(1, json.getInt("ksuSelinuxHide"))
         assertEquals(0, json.getInt("ksuAvcSpoof"))
+        assertFalse(json.getBoolean("susfsPathControl"))
+        assertFalse(json.getBoolean("susfsProtectEnabled"))
+        assertFalse(json.getBoolean("susfsNeedsSync"))
+        assertFalse(json.getBoolean("susfsFullyProtected"))
         assertFalse(json.toString().contains("/data/"))
         assertFalse(json.toString().contains("/sys/"))
         val absent = JSONObject().putSusfsState(SusfsState())
@@ -163,7 +169,8 @@ class SusfsStateTest {
         pathNode: File = temp.newFile().apply { writeText(procText) },
     ): SusfsState {
         calls.clear()
-        return RootCli.susfsState(binary, initState, pathNode, { it == firstPath || it == secondPath }) { args ->
+        return RootCli.susfsState(binary, initState, pathNode, { it == firstPath || it == secondPath },
+            optInFile = File(temp.root, "absent-opt-in"), pathWritable = { true }) { args ->
             calls.add(args)
             responses[args.drop(1).joinToString(" ")] ?: throw IOException("問い合わせに失敗しました")
         }
@@ -202,7 +209,8 @@ class SusfsStateTest {
     @Test fun readsOnlyFixedQueriesAndLeavesTheRegistrationFileUnchanged() {
         val node = temp.newFile().apply { writeText(procText) }
         val state = probe(pathNode = node)
-        assertEquals(live.withDetails("v2.3.0", "GKI", procText, listOf(firstPath, secondPath), false, true), state)
+        assertEquals(live.withDetails("v2.3.0", "GKI", procText, listOf(firstPath, secondPath), false, true,
+            procPathWritable = true), state)
         assertEquals(listOf(
             listOf("ksud", "susfs", "support"),
             listOf("ksud", "susfs", "features"),
@@ -236,5 +244,138 @@ class SusfsStateTest {
         val oversized = probe(pathNode = node)
         assertTrue(oversized.detected)
         assertNull(oversized.protectedPathsCount)
+    }
+
+    @Test fun acceptsOnlyIndividualCommandsForOwnedPaths() {
+        for (path in OWN_SUSFS_PATHS) {
+            assertEquals("add $path\n", formatSusfsPathCommand("add", path))
+            assertEquals("del $path\n", formatSusfsPathCommand("del", path))
+        }
+        for (path in listOf("/data/adb/modules/other", "$firstPath/child", "$firstPath\nclear")) {
+            assertThrows(IllegalArgumentException::class.java) { formatSusfsPathCommand("add", path) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { formatSusfsPathCommand("clear", firstPath) }
+    }
+
+    @Test fun restoresOnlyOwnedEntriesFromTheSameBoot() {
+        val encoded = encodeSusfsSyncStatus("boot-a", listOf(secondPath, firstPath, secondPath, "/other"))
+        assertEquals("api=1\nboot=boot-a\nadded=$secondPath\nadded=$firstPath\n", encoded)
+        assertEquals(setOf(firstPath, secondPath), parseSusfsSyncAdded(encoded + "added=/other\n", "boot-a"))
+        assertTrue(parseSusfsSyncAdded(encoded, "boot-b").isEmpty())
+        assertTrue(parseSusfsSyncAdded(encoded, "").isEmpty())
+        assertTrue(parseSusfsSyncAdded(encoded.replace("api=1", "api=2"), "boot-a").isEmpty())
+        assertThrows(IllegalArgumentException::class.java) { encodeSusfsSyncStatus("bad\nboot", listOf(firstPath)) }
+    }
+
+    private fun controlState(
+        registered: Collection<String> = emptyList(),
+        existing: List<String> = listOf(firstPath, secondPath),
+        optedIn: Boolean = false,
+        writable: Boolean = true,
+    ): SusfsState = live.withDetails("", "", registered.joinToString("\n") { "path=$it" }, existing,
+        procPathWritable = writable, optInEnabled = optedIn)
+
+    @Test fun derivesProtectionStateWithoutExposingPathValues() {
+        val partial = controlState(listOf(secondPath), optedIn = true)
+        assertTrue(partial.pathControlAvailable)
+        assertTrue(partial.canToggleProtect)
+        assertEquals(listOf(firstPath), partial.missingOwnPaths)
+        assertTrue(partial.needsSync)
+        assertFalse(partial.fullyProtected)
+        val json = JSONObject().putSusfsState(partial)
+        assertTrue(json.getBoolean("susfsPathControl"))
+        assertTrue(json.getBoolean("susfsProtectEnabled"))
+        assertTrue(json.getBoolean("susfsNeedsSync"))
+        assertFalse(json.toString().contains(firstPath))
+        val full = controlState(listOf(firstPath, secondPath), optedIn = true)
+        assertTrue(full.fullyProtected)
+        assertFalse(full.needsSync)
+        assertFalse(controlState(writable = false).canToggleProtect)
+    }
+
+    @Test fun enablesOnlyMissingPathsAndDisablesOnlyPathsAddedByThisApp() {
+        val node = temp.newFile()
+        val optIn = File(temp.root, "susfs-protect.enabled")
+        val status = File(temp.root, "susfs-sync.status")
+        val commands = mutableListOf<String>()
+        val writer: (File, String, String) -> Unit = { _, action, path ->
+            commands.add(formatSusfsPathCommand(action, path))
+        }
+        RootCli.enableSusfsProtection(node, optIn, status, "boot-a", controlState(listOf(secondPath)), {}, writer)
+        assertEquals("api=1\n", optIn.readText())
+        assertEquals(listOf("add $firstPath\n"), commands)
+        assertEquals(setOf(firstPath), parseSusfsSyncAdded(status.readText(), "boot-a"))
+        RootCli.disableSusfsProtection(node, optIn, status, "boot-a",
+            controlState(listOf(firstPath, secondPath), optedIn = true), {}, writer)
+        assertEquals(listOf("add $firstPath\n", "del $firstPath\n"), commands)
+        assertFalse(optIn.exists())
+        assertFalse(status.exists())
+    }
+
+    @Test fun resyncsOptedInPathsAfterRebootAndRejectsUnavailableControl() {
+        val node = temp.newFile()
+        val status = File(temp.root, "susfs-sync.status")
+        status.writeText(encodeSusfsSyncStatus("old-boot", listOf(firstPath)))
+        val commands = mutableListOf<String>()
+        val writer: (File, String, String) -> Unit = { _, action, path ->
+            commands.add(formatSusfsPathCommand(action, path))
+        }
+        RootCli.syncSusfsProtection(true, node, status, "new-boot", controlState(optedIn = true), {}, writer)
+        assertEquals(OWN_SUSFS_PATHS.take(2).map { "add $it\n" }, commands)
+        assertEquals(setOf(firstPath, secondPath), parseSusfsSyncAdded(status.readText(), "new-boot"))
+        assertTrue(parseSusfsSyncAdded(status.readText(), "old-boot").isEmpty())
+        val unavailable = controlState(writable = false, optedIn = true)
+        assertThrows(IllegalArgumentException::class.java) {
+            RootCli.enableSusfsProtection(node, File(temp.root, "opt-in"), status, "new-boot", unavailable, {}, writer)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            RootCli.syncSusfsProtection(true, node, status, "new-boot", unavailable, {}, writer)
+        }
+        assertEquals(2, commands.size)
+    }
+
+    @Test fun preservesAddedPathsWhenLaterWritesFail() {
+        val node = temp.newFile()
+        val optIn = File(temp.root, "susfs-protect.enabled")
+        val status = File(temp.root, "susfs-sync.status")
+        val writer: (File, String, String) -> Unit = { _, action, path ->
+            if (path == secondPath) throw IOException("failed")
+            formatSusfsPathCommand(action, path)
+        }
+        assertThrows(IOException::class.java) {
+            RootCli.enableSusfsProtection(node, optIn, status, "boot-a", controlState(), {}, writer)
+        }
+        assertEquals(setOf(firstPath), parseSusfsSyncAdded(status.readText(), "boot-a"))
+    }
+
+    @Test fun keepsOnlyUnremovedEntriesAfterPartialDisable() {
+        val node = temp.newFile()
+        val optIn = temp.newFile()
+        val status = temp.newFile().apply {
+            writeText(encodeSusfsSyncStatus("boot-a", listOf(firstPath, secondPath)))
+        }
+        val commands = mutableListOf<String>()
+        val writer: (File, String, String) -> Unit = { _, action, path ->
+            if (path == secondPath) throw IOException("failed")
+            commands.add(formatSusfsPathCommand(action, path))
+        }
+        assertThrows(IOException::class.java) {
+            RootCli.disableSusfsProtection(node, optIn, status, "boot-a",
+                controlState(listOf(firstPath, secondPath), optedIn = true), {}, writer)
+        }
+        assertFalse(optIn.exists())
+        assertEquals(listOf("del $firstPath\n"), commands)
+        assertEquals(setOf(secondPath), parseSusfsSyncAdded(status.readText(), "boot-a"))
+    }
+
+    @Test fun automaticallySyncsOnceAfterHigherPriorityUpdates() {
+        val session = SessionUpdates()
+        assertEquals("stage-engine", session.claim("onyx", true, true, true))
+        assertEquals("susfs-sync", session.claim("onyx", true, false, true))
+        assertNull(session.claim("onyx", false, false, true))
+        val znSession = SessionUpdates()
+        assertEquals("install-zn-module", znSession.claim("zygisk_next", false, true, true))
+        assertEquals("susfs-sync", znSession.claim("zygisk_next", false, false, true))
+        assertNull(znSession.claim("none", false, false, true))
     }
 }

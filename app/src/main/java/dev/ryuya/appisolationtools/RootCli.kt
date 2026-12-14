@@ -5,6 +5,7 @@ import android.system.Os
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -12,7 +13,7 @@ import java.nio.file.StandardOpenOption
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
-/** 配備と有効化は別の操作とし、アプリからの自動実行は配備だけに限定する。 */
+/** 配備と有効化は別の操作とし、自動実行は許可した更新と SUSFS 再同期に限定する。 */
 object RootCli {
     private val root = File("/data/adb/app-isolation-tools")
     private val module = File("/data/adb/modules/onyxzygisk")
@@ -26,12 +27,14 @@ object RootCli {
     private val policy = File(root, "policy.v1")
     private val susfsInitState = File("/sys/module/susfs_guard_lkm/initstate")
     private val susfsPathNode = File("/proc/susfs_path")
+    private val susfsOptIn = File(root, "susfs-protect.enabled")
+    private val susfsSyncStatus = File(root, "susfs-sync.status")
     private var targetPackage = IsolationPolicy.TARGET
 
     @JvmStatic fun main(args: Array<String>) {
         try {
             require(Process.myUid() == 0) { "Root is required" }
-            val automatic = args.size == 4 && args[1] in setOf("stage-engine", "install-zn-module") && args[3] == "--auto"
+            val automatic = args.size == 4 && args[1] in setOf("stage-engine", "install-zn-module", "susfs-sync") && args[3] == "--auto"
             require(args.size in 2..3 || automatic)
             targetPackage = args.getOrNull(2) ?: IsolationPolicy.TARGET
             require(IsolationPolicy.validPackage(targetPackage) && targetPackage !in IsolationPolicy.PROTECTED_PACKAGES) { "Unsupported target package" }
@@ -41,6 +44,9 @@ object RootCli {
                 "status" -> Unit
                 "enable" -> locked { updatePolicy(true) }
                 "disable" -> locked { updatePolicy(false) }
+                "susfs-enable" -> locked { enableSusfsProtection() }
+                "susfs-disable" -> locked { disableSusfsProtection() }
+                "susfs-sync" -> locked { syncSusfsProtection(automatic) }
                 "stage-engine" -> locked {
                     require(isModuleActive(module) && onyxSupported()) { "OnyxZygisk v1.09 is required" }
                     if (automatic) {
@@ -190,6 +196,8 @@ object RootCli {
         initState: File = susfsInitState,
         pathNode: File = susfsPathNode,
         pathExists: (String) -> Boolean = { Files.exists(File(it).toPath(), LinkOption.NOFOLLOW_LINKS) },
+        optInFile: File = susfsOptIn,
+        pathWritable: (File) -> Boolean = { it.canWrite() },
         execute: (List<String>) -> String = { command(*it.toTypedArray(), timeout = 1) },
     ): SusfsState {
         if (binary == null) return SusfsState()
@@ -207,9 +215,94 @@ object RootCli {
             variantText = query("susfs", "variant"),
             procPathText = readSusfsNode(pathNode, 131072),
             existingOwnPaths = OWN_SUSFS_PATHS.filter(pathExists),
+            procPathWritable = pathWritable(pathNode),
+            optInEnabled = Files.isRegularFile(optInFile.toPath(), LinkOption.NOFOLLOW_LINKS),
             selinuxHideEnabled = parseKsuFeature(query("feature", "get", "selinux_hide")),
             avcSpoofEnabled = parseKsuFeature(query("feature", "get", "avc_spoof")),
         )
+    }
+
+    internal fun writeSusfsPathCommand(pathNode: File, action: String, path: String) {
+        val payload = formatSusfsPathCommand(action, path)
+        require(Files.isRegularFile(pathNode.toPath(), LinkOption.NOFOLLOW_LINKS)) { "SUSFS 制御ノードが無効です" }
+        FileOutputStream(pathNode).use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+    }
+
+    private fun addMissingSusfsPaths(
+        pathNode: File, syncStatusFile: File, boot: String, current: SusfsState,
+        prepare: (File) -> Unit, writeCommand: (File, String, String) -> Unit,
+    ) {
+        val added = parseSusfsSyncAdded(metadata(syncStatusFile).orEmpty(), boot).toMutableSet()
+        try {
+            for (path in current.missingOwnPaths) {
+                writeCommand(pathNode, "add", path)
+                added.add(path)
+                atomicWrite(syncStatusFile, encodeSusfsSyncStatus(boot, added).toByteArray(), prepare)
+            }
+            if (current.missingOwnPaths.isEmpty()) {
+                atomicWrite(syncStatusFile, encodeSusfsSyncStatus(boot, added).toByteArray(), prepare)
+            }
+        } catch (failure: Exception) {
+            atomicWrite(syncStatusFile, encodeSusfsSyncStatus(boot, added).toByteArray(), prepare)
+            throw failure
+        }
+    }
+
+    internal fun enableSusfsProtection(
+        pathNode: File = susfsPathNode,
+        optInFile: File = susfsOptIn,
+        syncStatusFile: File = susfsSyncStatus,
+        boot: String = bootId(),
+        current: SusfsState = susfsState(),
+        prepare: (File) -> Unit = ::preparePrivateFile,
+        writeCommand: (File, String, String) -> Unit = ::writeSusfsPathCommand,
+    ) {
+        require(current.canToggleProtect) { "LKM 型 SUSFS のパス保護制御が利用できません" }
+        atomicWrite(optInFile, "api=1\n".toByteArray(), prepare)
+        addMissingSusfsPaths(pathNode, syncStatusFile, boot, current, prepare, writeCommand)
+    }
+
+    internal fun disableSusfsProtection(
+        pathNode: File = susfsPathNode,
+        optInFile: File = susfsOptIn,
+        syncStatusFile: File = susfsSyncStatus,
+        boot: String = bootId(),
+        current: SusfsState = susfsState(),
+        prepare: (File) -> Unit = ::preparePrivateFile,
+        writeCommand: (File, String, String) -> Unit = ::writeSusfsPathCommand,
+    ) {
+        if (regularFileExists(optInFile)) check(optInFile.delete()) { "SUSFS 保護設定を削除できません" }
+        val previousAdded = parseSusfsSyncAdded(metadata(syncStatusFile).orEmpty(), boot)
+        if (!current.canToggleProtect) return
+        val remaining = previousAdded.filter { it in current.protectedOwnPaths }.toMutableSet()
+        try {
+            for (path in remaining.toList()) {
+                writeCommand(pathNode, "del", path)
+                remaining.remove(path)
+                if (remaining.isNotEmpty()) {
+                    atomicWrite(syncStatusFile, encodeSusfsSyncStatus(boot, remaining).toByteArray(), prepare)
+                }
+            }
+        } catch (failure: Exception) {
+            atomicWrite(syncStatusFile, encodeSusfsSyncStatus(boot, remaining).toByteArray(), prepare)
+            throw failure
+        }
+        if (regularFileExists(syncStatusFile)) check(syncStatusFile.delete()) { "SUSFS 同期記録を削除できません" }
+    }
+
+    internal fun syncSusfsProtection(
+        automatic: Boolean,
+        pathNode: File = susfsPathNode,
+        syncStatusFile: File = susfsSyncStatus,
+        boot: String = bootId(),
+        current: SusfsState = susfsState(),
+        prepare: (File) -> Unit = ::preparePrivateFile,
+        writeCommand: (File, String, String) -> Unit = ::writeSusfsPathCommand,
+    ) {
+        require(current.canToggleProtect) { "LKM 型 SUSFS のパス保護制御が利用できません" }
+        if (automatic) require(current.needsSync) { "SUSFS 保護の状態が変わりました" }
+        if (!current.optInEnabled) return
+        addMissingSusfsPaths(pathNode, syncStatusFile, boot, current, prepare, writeCommand)
     }
 
     private fun znState(

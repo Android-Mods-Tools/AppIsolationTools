@@ -11,6 +11,27 @@ internal val OWN_SUSFS_PATHS = listOf(
     "/data/adb/modules/$ZN_ID",
 )
 
+internal fun formatSusfsPathCommand(action: String, path: String): String {
+    require(action == "add" || action == "del")
+    require(path in OWN_SUSFS_PATHS)
+    return "$action $path\n"
+}
+
+internal fun encodeSusfsSyncStatus(bootId: String, addedPaths: Collection<String>): String {
+    require(bootId.isNotBlank() && bootId.none { it == '\n' || it == '\r' })
+    return buildString {
+        append("api=1\nboot=$bootId\n")
+        addedPaths.filter { it in OWN_SUSFS_PATHS }.distinct().forEach { append("added=$it\n") }
+    }
+}
+
+internal fun parseSusfsSyncAdded(text: String, bootId: String): Set<String> {
+    if (bootId.isBlank() || text.lineSequence().firstOrNull { it.startsWith("api=") } != "api=1" ||
+        text.lineSequence().firstOrNull { it.startsWith("boot=") } != "boot=$bootId") return emptySet()
+    return text.lineSequence().filter { it.startsWith("added=") }
+        .map { it.removePrefix("added=") }.filter { it in OWN_SUSFS_PATHS }.toSet()
+}
+
 internal fun parseSusfsSupported(text: String): Boolean = text.trim() == "Supported"
 
 private val featureName = Regex("[A-Z0-9_]+")
@@ -44,8 +65,16 @@ internal data class SusfsState(
     val protectedPathsCount: Int? = null,
     val selinuxHideEnabled: Boolean? = null,
     val avcSpoofEnabled: Boolean? = null,
+    val pathControlAvailable: Boolean = false,
+    val optInEnabled: Boolean = false,
+    val existingOwnPaths: List<String> = emptyList(),
+    val protectedOwnPaths: List<String> = emptyList(),
 ) {
     val detected: Boolean get() = lkmSupported && lkmLoaded
+    val missingOwnPaths: List<String> get() = existingOwnPaths.filterNot { it in protectedOwnPaths }
+    val canToggleProtect: Boolean get() = detected && pathControlAvailable
+    val needsSync: Boolean get() = canToggleProtect && optInEnabled && missingOwnPaths.isNotEmpty()
+    val fullyProtected: Boolean get() = canToggleProtect && existingOwnPaths.isNotEmpty() && missingOwnPaths.isEmpty()
 
     fun withDetails(
         versionText: String,
@@ -54,6 +83,8 @@ internal data class SusfsState(
         existingOwnPaths: List<String>,
         selinuxHideEnabled: Boolean? = null,
         avcSpoofEnabled: Boolean? = null,
+        procPathWritable: Boolean = false,
+        optInEnabled: Boolean = false,
     ): SusfsState {
         if (!detected) return this
         val existing = existingOwnPaths.filter { it in OWN_SUSFS_PATHS }.distinct()
@@ -63,6 +94,10 @@ internal data class SusfsState(
             variant = displayValue(variantText),
             existingPathsCount = existing.size,
             protectedPathsCount = registered?.let { paths -> existing.count { it in paths } },
+            existingOwnPaths = existing,
+            protectedOwnPaths = existing.filter { it in registered.orEmpty() },
+            pathControlAvailable = procPathText != null && procPathWritable && "CONFIG_KSU_SUSFS_SUS_PATH" in features,
+            optInEnabled = optInEnabled,
             selinuxHideEnabled = selinuxHideEnabled,
             avcSpoofEnabled = avcSpoofEnabled,
         )
@@ -97,6 +132,10 @@ internal fun JSONObject.putSusfsState(state: SusfsState): JSONObject {
         .put("susfsFeatures", JSONArray(state.features))
         .put("susfsExistingPathsCount", state.existingPathsCount)
         .put("susfsProtectedPathsCount", state.protectedPathsCount ?: -1)
+        .put("susfsPathControl", state.pathControlAvailable)
+        .put("susfsProtectEnabled", state.optInEnabled)
+        .put("susfsNeedsSync", state.needsSync)
+        .put("susfsFullyProtected", state.fullyProtected)
         .put("ksuSelinuxHide", flag(state.selinuxHideEnabled))
         .put("ksuAvcSpoof", flag(state.avcSpoofEnabled))
 }

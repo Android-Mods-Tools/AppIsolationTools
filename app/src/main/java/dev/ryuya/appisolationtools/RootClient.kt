@@ -20,14 +20,17 @@ data class IsolationState(
     val autoStaged: Boolean = false,
     val autoUpdatingZn: Boolean = false,
     val autoUpdatedZn: Boolean = false,
+    val autoSyncingSusfs: Boolean = false,
+    val autoSyncedSusfs: Boolean = false,
 )
 
 /** 操作を開始する前に試行を記録し、失敗時にも同一セッションで再試行しない。 */
 internal class SessionUpdates {
     private var autoStageAttempted = false
     private var autoZnUpdateAttempted = false
+    private var autoSusfsSyncAttempted = false
 
-    fun claim(backend: String, canAutoStage: Boolean, canAutoUpdateZn: Boolean): String? = when {
+    fun claim(backend: String, canAutoStage: Boolean, canAutoUpdateZn: Boolean, canAutoSyncSusfs: Boolean = false): String? = when {
         backend == "onyx" && canAutoStage && !autoStageAttempted -> {
             autoStageAttempted = true
             "stage-engine"
@@ -35,6 +38,10 @@ internal class SessionUpdates {
         backend == "zygisk_next" && canAutoUpdateZn && !autoZnUpdateAttempted -> {
             autoZnUpdateAttempted = true
             "install-zn-module"
+        }
+        canAutoSyncSusfs && !autoSusfsSyncAttempted -> {
+            autoSusfsSyncAttempted = true
+            "susfs-sync"
         }
         else -> null
     }
@@ -67,9 +74,11 @@ class IsolationModel(application: Application) : AndroidViewModel(application) {
     fun perform(operation: String = "status") {
         if (state.value?.loading == true || closed) return
         require(operation in setOf("status", "enable", "disable", "stage-engine", "restore-engine", "activate-engine",
-            "install-zn-module", "uninstall-zn-module", "zn-denylist-umount", "reboot-device"))
+            "install-zn-module", "uninstall-zn-module", "zn-denylist-umount", "reboot-device",
+            "susfs-enable", "susfs-disable", "susfs-sync"))
         val previous = state.value ?: IsolationState()
-        state.value = previous.copy(loading = true, error = null, autoStaged = false, autoUpdatedZn = false)
+        state.value = previous.copy(loading = true, error = null, autoStaged = false, autoUpdatedZn = false,
+            autoSyncedSusfs = false)
         val apk = getApplication<Application>().applicationInfo.sourceDir
         val selectedTarget = targetPackage
         workers.execute {
@@ -78,15 +87,19 @@ class IsolationModel(application: Application) : AndroidViewModel(application) {
                 val result = runRoot(apk, selectedTarget, operation)
                 val update = if (operation == "status") updates.claim(
                     result.optString("backend"), result.optBoolean("canAutoStage"), result.optBoolean("canAutoUpdateZn"),
+                    canAutoSyncSusfs = result.optBoolean("susfsDetected") && result.optBoolean("susfsNeedsSync"),
                 ) else null
                 if (update != null) {
                     val zn = update == "install-zn-module"
+                    val susfs = update == "susfs-sync"
                     lastData = result
                     if (!closed) state.postValue(IsolationState(
-                        loading = true, data = result, autoStaging = !zn, autoUpdatingZn = zn,
+                        loading = true, data = result, autoStaging = !zn && !susfs,
+                        autoUpdatingZn = zn, autoSyncingSusfs = susfs,
                     ))
                     val updated = runRoot(apk, selectedTarget, update, automatic = true)
-                    IsolationState(data = updated, autoStaged = !zn, autoUpdatedZn = zn)
+                    IsolationState(data = updated, autoStaged = !zn && !susfs,
+                        autoUpdatedZn = zn, autoSyncedSusfs = susfs)
                 } else if (result.optBoolean("restartScheduled") || result.optBoolean("rebootScheduled")) {
                     IsolationState(data = lastData)
                 } else {
@@ -99,13 +112,13 @@ class IsolationModel(application: Application) : AndroidViewModel(application) {
 
     fun consumeNotices() {
         val currentState = state.value ?: return
-        if (currentState.autoStaged || currentState.autoUpdatedZn) {
-            state.value = currentState.copy(autoStaged = false, autoUpdatedZn = false)
+        if (currentState.autoStaged || currentState.autoUpdatedZn || currentState.autoSyncedSusfs) {
+            state.value = currentState.copy(autoStaged = false, autoUpdatedZn = false, autoSyncedSusfs = false)
         }
     }
 
     private fun runRoot(apk: String, selectedTarget: String, operation: String, automatic: Boolean = false): JSONObject {
-        require(!automatic || operation in setOf("stage-engine", "install-zn-module"))
+        require(!automatic || operation in setOf("stage-engine", "install-zn-module", "susfs-sync"))
         val command = "CLASSPATH=${shellQuote(apk)} /system/bin/app_process /system/bin dev.ryuya.appisolationtools.RootCli ${shellQuote(apk)} $operation ${shellQuote(selectedTarget)}" +
             if (automatic) " --auto" else ""
         val process = synchronized(current) {

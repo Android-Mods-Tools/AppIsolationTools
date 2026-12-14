@@ -84,7 +84,13 @@
     <string name="susfs_features">Key features enabled (%1$d): %2$s</string>
     <string name="susfs_registered">Tool paths registered: %1$d / %2$d</string>
     <string name="susfs_registration_unknown">Tool paths registered: Unknown</string>
-    <string name="susfs_scope">Only LKM-based SUSFS on TempRoot is supported. The kernel source patch for official KernelSU is unsupported. This app leaves all SUSFS settings unchanged.</string>
+    <string name="susfs_scope">Available only with LKM-based SUSFS on TempRoot. The official KernelSU kernel source patch is unsupported. SUSFS settings from other modules are not changed.</string>
+    <string name="susfs_protect_status">Path protection: %1$s</string>
+    <string name="susfs_protect_toggle">Protect tool paths</string>
+    <string name="susfs_enable_confirm">Register up to four tool-owned paths individually. Already registered paths are left unchanged.</string>
+    <string name="susfs_disable_confirm">Remove only paths this app added during the current boot. Paths registered by other tools remain in place.</string>
+    <string name="susfs_sync_now">Sync now</string>
+    <string name="auto_susfs_synced">SUSFS path protection synced</string>
     <string name="enabled">Enabled</string>
     <string name="disabled">Disabled</string>
     <string name="enforced">Enforced</string>

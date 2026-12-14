@@ -72,8 +72,12 @@ class MainActivity : AppCompatActivity() {
         model.state.observe(this) { value ->
             state = value
             render()
-            if (value.autoStaged || value.autoUpdatedZn) {
-                val notice = if (value.autoStaged) R.string.auto_staged_title else R.string.auto_zn
+            if (value.autoStaged || value.autoUpdatedZn || value.autoSyncedSusfs) {
+                val notice = when {
+                    value.autoStaged -> R.string.auto_staged_title
+                    value.autoUpdatedZn -> R.string.auto_zn
+                    else -> R.string.auto_susfs_synced
+                }
                 Snackbar.make(root, notice, Snackbar.LENGTH_SHORT).show()
                 model.consumeNotices()
             }
@@ -239,7 +243,7 @@ class MainActivity : AppCompatActivity() {
                 znControls(engine, data)
             }
         }
-        susfsCard(data)
+        susfsCard(data, interactive = true)
     }
 
     private fun znControls(engine: LinearLayout, data: JSONObject) {
@@ -354,7 +358,7 @@ class MainActivity : AppCompatActivity() {
         if (enabled) text(box, getString(R.string.ksu_scope))
     }
 
-    private fun susfsCard(data: JSONObject) {
+    private fun susfsCard(data: JSONObject, interactive: Boolean) {
         if (!data.optBoolean("susfsDetected")) return
         val box = card()
         text(box, getString(R.string.susfs_title), Material.style.TextAppearance_Material3_TitleMedium)
@@ -372,6 +376,28 @@ class MainActivity : AppCompatActivity() {
             text(box, getString(R.string.susfs_registered, registered, data.optInt("susfsExistingPathsCount")))
         } else {
             text(box, getString(R.string.susfs_registration_unknown))
+        }
+        text(box, getString(R.string.susfs_protect_status,
+            getString(if (data.optBoolean("susfsProtectEnabled")) R.string.enabled else R.string.disabled)))
+        if (interactive && data.optBoolean("susfsPathControl")) {
+            box.addView(MaterialSwitch(this).apply {
+                text = getString(R.string.susfs_protect_toggle)
+                isChecked = data.optBoolean("susfsProtectEnabled")
+                isEnabled = !state.loading
+                setOnCheckedChangeListener { _, checked ->
+                    MaterialAlertDialogBuilder(this@MainActivity)
+                        .setTitle(R.string.susfs_protect_toggle)
+                        .setMessage(if (checked) R.string.susfs_enable_confirm else R.string.susfs_disable_confirm)
+                        .setNegativeButton(android.R.string.cancel) { _, _ -> render() }
+                        .setOnCancelListener { render() }
+                        .setPositiveButton(android.R.string.ok) { _, _ ->
+                            model.perform(if (checked) "susfs-enable" else "susfs-disable")
+                        }.show()
+                }
+            })
+            if (data.optBoolean("susfsNeedsSync")) {
+                button(box, R.string.susfs_sync_now) { model.perform("susfs-sync") }
+            }
         }
         fun featureStatus(key: String, label: String): String? {
             val value = when (data.optInt(key, -1)) {
@@ -415,7 +441,7 @@ class MainActivity : AppCompatActivity() {
             text(box, getString(R.string.verification_limit))
         }
         button(box, R.string.refresh) { model.perform() }
-        if (data != null) susfsCard(data)
+        if (data != null) susfsCard(data, interactive = false)
     }
 
     private fun aboutPage() {

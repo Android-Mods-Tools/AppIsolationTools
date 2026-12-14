@@ -84,7 +84,13 @@
     <string name="susfs_features">主な有効機能（%1$d 件）：%2$s</string>
     <string name="susfs_registered">ツール関連パスの登録件数：%1$d / %2$d 件</string>
     <string name="susfs_registration_unknown">ツール関連パスの登録件数：不明</string>
-    <string name="susfs_scope">TempRoot の LKM 型 SUSFS のみを表示します。公式 KernelSU のカーネルソースパッチ型は未サポートです。SUSFS の設定は変更しません。</string>
+    <string name="susfs_scope">TempRoot（LKM 型 SUSFS）環境でのみ有効です。公式 KernelSU のカーネルソースパッチ型は未サポートです。他モジュールの SUSFS 設定は変更しません。</string>
+    <string name="susfs_protect_status">パス保護：%1$s</string>
+    <string name="susfs_protect_toggle">ツールのパスを保護する</string>
+    <string name="susfs_enable_confirm">ツール所有の最大 4 パスを個別に登録します。既に登録済みのパスは変更しません。</string>
+    <string name="susfs_disable_confirm">このアプリが今回の起動で追加したパスだけを解除します。他のツールが登録したパスは維持します。</string>
+    <string name="susfs_sync_now">今すぐ再同期</string>
+    <string name="auto_susfs_synced">SUSFS のパス保護を再同期しました</string>
     <string name="enabled">有効</string>
     <string name="disabled">無効</string>
     <string name="enforced">強制</string>
