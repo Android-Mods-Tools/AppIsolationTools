@@ -16,11 +16,12 @@ import java.util.concurrent.TimeUnit
 object RootCli {
     private val root = File("/data/adb/app-isolation-tools")
     private val module = File("/data/adb/modules/onyxzygisk")
+    private val runtimeDir = File("/data/adb/onyxzygisk")
+    private val runtimeDestinations = mapOf("libzygisk.so" to "lib64/libzygisk.so")
     private val zn = File("/data/adb/modules/zygisksu")
     private val installedModule = File("/data/adb/modules/$ZN_ID")
     private val pendingModule = File("/data/adb/modules_update/$ZN_ID")
     private const val KSUD = "/data/adb/ksu/bin/ksud"
-    private val managers = listOf(KSUD, "/data/adb/ap/bin/apd")
     private val magisk = listOf("/system/bin/magisk", "/debug_ramdisk/magisk", "/sbin/magisk")
     private val policy = File(root, "policy.v1")
     private var targetPackage = IsolationPolicy.TARGET
@@ -140,11 +141,29 @@ object RootCli {
 
     private fun bootId() = readBounded(File("/proc/sys/kernel/random/boot_id"), 4096).trim()
 
+    /** 親ディレクトリのリンクも解決し、許可範囲内の実行可能な実体だけを返す。 */
+    internal fun resolveKsuBinary(
+        candidates: List<File> = listOf(File("/data/adb/ksud"), File(KSUD)),
+        allowedDir: File = File("/data/adb"),
+    ): File? {
+        val allowedReal = runCatching {
+            allowedDir.toPath().toRealPath().takeIf { Files.isDirectory(it) }
+        }.getOrNull() ?: return null
+        return candidates.firstNotNullOfOrNull { candidate ->
+            runCatching {
+                val real = candidate.toPath().toRealPath()
+                real.toFile().takeIf { binary ->
+                    real.startsWith(allowedReal) && Files.isRegularFile(real, LinkOption.NOFOLLOW_LINKS) &&
+                        binary.canExecute()
+                }
+            }.getOrNull()
+        }
+    }
+
     private fun kernelUmountState(boot: String): KernelUmountState {
-        val binary = File(KSUD)
-        val feature = if (Files.isRegularFile(binary.toPath(), LinkOption.NOFOLLOW_LINKS) && binary.canExecute()) {
-            runCatching { parseKsuFeature(command(KSUD, "feature", "get", "kernel_umount")) }.getOrNull()
-        } else null
+        val feature = resolveKsuBinary()?.let { binary ->
+            runCatching { parseKsuFeature(command(binary.path, "feature", "get", "kernel_umount")) }.getOrNull()
+        }
         val enabled = File(root, "zn-kernel-umount.enabled")
         val record = runCatching { metadata(File(root, "zn-kernel-umount.status"), 64 * 1024) }.getOrNull()
         return parseKernelUmountStatus(record.orEmpty(), boot).copy(
@@ -168,6 +187,9 @@ object RootCli {
 
     private fun executable(path: String) = File(path).let { it.isFile && it.canExecute() }
 
+    private fun resolveModuleManager(): String? =
+        resolveKsuBinary()?.path ?: "/data/adb/ap/bin/apd".takeIf(::executable)
+
     internal fun rebootCommand(detached: Boolean): List<String> {
         val reboot = "/system/bin/svc power reboot || /system/bin/reboot"
         return if (detached) listOf("/system/bin/setsid", "/system/bin/sh", "-c", "sleep 0.3; $reboot")
@@ -183,12 +205,13 @@ object RootCli {
             val state = znState(payload.manifest, current, bootId(), null)
             require(state.canAutoUpdate) { "モジュールの状態が変わりました。再確認してください" }
         }
-        val installer = (managers + magisk).firstOrNull(::executable)
+        val manager = resolveModuleManager()
+        val installer = manager ?: magisk.firstOrNull(::executable)
             ?: error("KernelSU、APatch、Magisk のインストーラが見つかりません")
         val file = File(root, ".zn-module-install.zip")
         atomicWrite(file, payload.zipBytes) { Os.chmod(it.path, 0x180) }
         try {
-            if (installer in managers) command(installer, "module", "install", file.path, timeout = 30)
+            if (manager != null) command(manager, "module", "install", file.path, timeout = 30)
             else command(installer, "--install-module", file.path, timeout = 30)
         } finally {
             Files.deleteIfExists(file.toPath())
@@ -196,7 +219,7 @@ object RootCli {
     }
 
     private fun uninstallZn() {
-        val manager = managers.firstOrNull(::executable)
+        val manager = resolveModuleManager()
         if (manager != null) {
             command(manager, "module", "uninstall", ZN_ID, timeout = 30)
         } else if (Files.isDirectory(installedModule.toPath(), LinkOption.NOFOLLOW_LINKS)) {
@@ -305,7 +328,7 @@ object RootCli {
 
     private fun deployment() = EngineDeployment(
         EngineFiles(module, root, prepare = ::prepareFile),
-        EngineFiles(File("/data/adb/onyxzygisk"), File(root, "runtime"), mapOf("libzygisk.so" to "lib64/libzygisk.so"), ::prepareFile),
+        EngineFiles(runtimeDir, File(root, "runtime"), runtimeDestinations, ::prepareFile),
     )
 
     private fun prepareFile(staged: File, destination: File) {
@@ -328,20 +351,42 @@ object RootCli {
         !Files.notExists(File(root, it).toPath(), LinkOption.NOFOLLOW_LINKS)
     }
 
+    internal fun filesMatchBundled(
+        dir: File,
+        destinations: Map<String, String>,
+        bundled: EngineManifest,
+    ): Boolean = runCatching {
+        if (!dir.isDirectory) return@runCatching false
+        val prefix = dir.canonicalPath + File.separator
+        destinations.all { (name, relative) ->
+            val target = File(dir, relative)
+            Files.isRegularFile(target.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+                target.canonicalPath.startsWith(prefix) && sha256(readEngineBinary(target)) == bundled.hashes[name]
+        }
+    }.getOrDefault(false)
+
     private fun engineState(
         bundled: EngineManifest,
         pending: Boolean,
         runtimeText: String = "",
         daemonLive: Boolean = false,
-    ) = EngineUpdateState.evaluate(
-        bundled = bundled,
-        moduleInstalled = readEngineProperties(File(root, "installed.properties")),
-        runtimeInstalled = readEngineProperties(File(root, "runtime/installed.properties")),
-        runtimeStatusText = runtimeText,
-        daemonLive = daemonLive,
-        enginePending = pending,
-        onyxSupported = isModuleActive(module) && onyxSupported(),
-    )
+    ): EngineUpdateState {
+        val moduleInstalled = readEngineProperties(File(root, "installed.properties"))
+        val runtimeInstalled = readEngineProperties(File(root, "runtime/installed.properties"))
+        return EngineUpdateState.evaluate(
+            bundled = bundled,
+            moduleInstalled = moduleInstalled,
+            runtimeInstalled = runtimeInstalled,
+            runtimeStatusText = runtimeText,
+            daemonLive = daemonLive,
+            enginePending = pending,
+            onyxSupported = isModuleActive(module) && onyxSupported(),
+            moduleDirectMatch = moduleInstalled == null && !pending &&
+                filesMatchBundled(module, EnginePayload.destinations, bundled),
+            runtimeDirectMatch = runtimeInstalled == null && !pending &&
+                filesMatchBundled(runtimeDir, runtimeDestinations, bundled),
+        )
+    }
 
     /** 明示的なソフト再起動の確認後だけ実行する。 */
     private fun activateEngine(apk: File) {

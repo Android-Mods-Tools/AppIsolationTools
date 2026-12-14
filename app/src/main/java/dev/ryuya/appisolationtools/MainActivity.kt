@@ -261,19 +261,19 @@ class MainActivity : AppCompatActivity() {
     private fun onyxControls(engine: LinearLayout, data: JSONObject) {
         text(engine, getString(R.string.engine_detail))
         val pending = data.optBoolean("enginePending")
-        val staged = data.optBoolean("engineStaged")
+        val fullyStaged = data.optBoolean("engineStaged") && data.optBoolean("runtimeStaged")
         val outdated = data.optBoolean("engineOutdated")
-        if (!pending && (outdated || !staged)) {
+        if (!pending && (outdated || !fullyStaged)) {
             val title = if (outdated) R.string.update_engine else R.string.install_engine
             button(engine, title) {
                 MaterialAlertDialogBuilder(this).setTitle(title).setMessage(R.string.stage_explanation)
                     .setNegativeButton(android.R.string.cancel, null).setPositiveButton(R.string.stage_confirm) { _, _ -> model.perform("stage-engine") }.show()
             }
         }
-        if (!pending && staged && data.optBoolean("runtimeStaged")) {
+        if (!pending && fullyStaged) {
             button(engine, R.string.activate_engine, ::confirmActivation)
         }
-        if (data.optBoolean("enginePreviouslyStaged") || staged || pending) {
+        if (data.optBoolean("enginePreviouslyStaged") || pending) {
             button(engine, R.string.restore_engine) {
                 MaterialAlertDialogBuilder(this).setTitle(R.string.restore_engine).setMessage(R.string.restore_explanation)
                     .setNegativeButton(android.R.string.cancel, null).setPositiveButton(R.string.restore_engine) { _, _ -> model.perform("restore-engine") }.show()

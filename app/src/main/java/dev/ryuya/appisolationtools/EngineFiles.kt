@@ -100,13 +100,18 @@ internal data class EngineUpdateState(
             daemonLive: Boolean,
             enginePending: Boolean,
             onyxSupported: Boolean,
+            moduleDirectMatch: Boolean = false,
+            runtimeDirectMatch: Boolean = false,
         ): EngineUpdateState {
             fun matches(installed: Properties?, names: Collection<String>): Boolean =
                 installed?.getProperty("api") == "1" && installed.getProperty("source") == bundled.source &&
                     names.all { installed.getProperty("sha256.$it") == bundled.hashes.getValue(it) }
 
-            val moduleMatches = matches(moduleInstalled, EnginePayload.destinations.keys)
-            val runtimeMatches = matches(runtimeInstalled, listOf("libzygisk.so"))
+            val moduleMatches = matches(moduleInstalled, EnginePayload.destinations.keys) ||
+                (!enginePending && moduleInstalled == null && moduleDirectMatch)
+            val runtimeMatches = matches(runtimeInstalled, listOf("libzygisk.so")) ||
+                (!enginePending && runtimeInstalled == null && runtimeDirectMatch)
+            // 直接導入は配備済みと判定しても、バックアップを伴うアプリの配備履歴には含めない。
             val previouslyStaged = moduleInstalled != null
             val outdated = !enginePending && previouslyStaged && (!moduleMatches || !runtimeMatches)
             val source = bundled.source.take(7)
@@ -122,7 +127,7 @@ internal data class EngineUpdateState(
                 engineActivationNeeded = !enginePending && moduleMatches && runtimeMatches && !running,
                 canAutoStage = outdated && onyxSupported,
                 bundledSource = source,
-                stagedSource = moduleInstalled?.getProperty("source").orEmpty().take(7),
+                stagedSource = moduleInstalled?.getProperty("source")?.take(7) ?: if (moduleMatches) source else "",
             )
         }
     }

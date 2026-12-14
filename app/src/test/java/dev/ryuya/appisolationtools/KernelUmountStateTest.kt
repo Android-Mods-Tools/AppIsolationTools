@@ -1,9 +1,15 @@
 package dev.ryuya.appisolationtools
 
+import java.io.File
+import java.nio.file.Files
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class KernelUmountStateTest {
+    @get:Rule val temp = TemporaryFolder()
+
     private val record = """
         api=1
         boot=abc
@@ -15,6 +21,37 @@ class KernelUmountStateTest {
         failed_count=0
         added=/sample
     """.trimIndent()
+
+    @Test fun resolvesKsuExecutableAndInternalLinkInCandidateOrder() {
+        val allowed = temp.newFolder("adb")
+        val binary = File(allowed, "ksud").apply { check(createNewFile() && setExecutable(true)) }
+        val bin = temp.newFolder("adb", "ksu", "bin")
+        val link = File(bin, "ksud")
+        Files.createSymbolicLink(link.toPath(), File("../../ksud").toPath())
+        assertEquals(binary.canonicalFile, RootCli.resolveKsuBinary(listOf(binary), allowed))
+        assertEquals(binary.canonicalFile, RootCli.resolveKsuBinary(listOf(link), allowed))
+
+        val other = File(bin, "other").apply { check(createNewFile() && setExecutable(true)) }
+        val broken = File(allowed, "broken")
+        Files.createSymbolicLink(broken.toPath(), File(allowed, "missing").toPath())
+        assertEquals(binary.canonicalFile, RootCli.resolveKsuBinary(listOf(broken, link, other), allowed))
+    }
+
+    @Test fun rejectsKsuPathsOutsideAllowedDirectoryAndInvalidCandidates() {
+        val allowed = temp.newFolder("adb")
+        val outside = temp.newFolder("adb-other")
+        val external = File(outside, "ksud").apply { check(createNewFile() && setExecutable(true)) }
+        val link = File(allowed, "ksud")
+        Files.createSymbolicLink(link.toPath(), external.toPath())
+        val broken = File(allowed, "broken")
+        Files.createSymbolicLink(broken.toPath(), File(allowed, "missing").toPath())
+        val nonExecutable = File(allowed, "disabled").apply { check(createNewFile() && setExecutable(false, false)) }
+        for (candidate in listOf(external, File(allowed, "../adb-other/ksud"), link, broken, allowed, nonExecutable)) {
+            assertNull(candidate.path, RootCli.resolveKsuBinary(listOf(candidate), allowed))
+        }
+        assertNull(RootCli.resolveKsuBinary(listOf(external), external))
+        assertNull(RootCli.resolveKsuBinary(listOf(external), File(allowed, "missing")))
+    }
 
     @Test fun readsFeatureAndRejectsConflictingOrUnknownOutput() {
         for (text in listOf("Value: 1", "Status: enabled", "Value: 1\nStatus: enabled")) {

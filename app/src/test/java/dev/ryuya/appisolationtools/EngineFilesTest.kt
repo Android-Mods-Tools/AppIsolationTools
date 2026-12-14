@@ -119,7 +119,24 @@ class EngineFilesTest {
         supported: Boolean = true,
     ) = EngineUpdateState.evaluate(bundled, module, runtime, status, live, pending, supported)
 
-    @Test fun firstInstallAlwaysRequiresManualStaging() {
+    private fun directInstall(
+        moduleDirectMatch: Boolean = true,
+        runtimeDirectMatch: Boolean = true,
+        live: Boolean = true,
+        pending: Boolean = false,
+    ) = EngineUpdateState.evaluate(
+        bundled = bundled,
+        moduleInstalled = null,
+        runtimeInstalled = null,
+        runtimeStatusText = running,
+        daemonLive = live,
+        enginePending = pending,
+        onyxSupported = true,
+        moduleDirectMatch = moduleDirectMatch,
+        runtimeDirectMatch = runtimeDirectMatch,
+    )
+
+    @Test fun firstInstallWithoutMatchingFilesRequiresManualStaging() {
         for (runtime in listOf(null, record())) {
             val state = evaluate(null, runtime)
             assertFalse(state.previouslyStaged)
@@ -130,6 +147,58 @@ class EngineFilesTest {
             assertFalse(state.canAutoStage)
             assertEquals("", state.stagedSource)
         }
+    }
+
+    @Test fun directInstallWithLiveDaemonIsReadyWithoutDeploymentHistory() {
+        val state = directInstall()
+        assertTrue(state.engineStaged)
+        assertTrue(state.runtimeStaged)
+        assertTrue(state.engineReady)
+        assertFalse(state.previouslyStaged)
+        assertFalse(state.engineOutdated)
+        assertFalse(state.canAutoStage)
+        assertFalse(state.engineActivationNeeded)
+        assertEquals(source.take(7), state.stagedSource)
+    }
+
+    @Test fun directInstallNeedsActivationUntilDaemonIsLive() {
+        val state = directInstall(live = false)
+        assertTrue(state.engineActivationNeeded)
+        assertFalse(state.engineReady)
+        assertFalse(state.canAutoStage)
+    }
+
+    @Test fun partialDirectInstallIsNeitherReadyNorActivatable() {
+        for (moduleMatches in listOf(true, false)) for (live in listOf(true, false)) {
+            val state = directInstall(moduleDirectMatch = moduleMatches, runtimeDirectMatch = !moduleMatches, live = live)
+            assertEquals(moduleMatches, state.engineStaged)
+            assertEquals(!moduleMatches, state.runtimeStaged)
+            assertFalse(state.engineReady)
+            assertFalse(state.engineActivationNeeded)
+            assertFalse(state.canAutoStage)
+        }
+    }
+
+    @Test fun pendingTransactionPreventsDirectMatches() {
+        val state = directInstall(pending = true)
+        assertFalse(state.engineStaged)
+        assertFalse(state.runtimeStaged)
+        assertFalse(state.engineReady)
+        assertFalse(state.engineActivationNeeded)
+        assertFalse(state.canAutoStage)
+        assertEquals("", state.stagedSource)
+    }
+
+    @Test fun directMatchesCannotOverrideExistingRecords() {
+        val state = EngineUpdateState.evaluate(
+            bundled, record(oldSource), record(oldSource), running, true, false, true,
+            moduleDirectMatch = true, runtimeDirectMatch = true,
+        )
+        assertFalse(state.engineStaged)
+        assertFalse(state.runtimeStaged)
+        assertFalse(state.engineReady)
+        assertTrue(state.canAutoStage)
+        assertEquals(oldSource.take(7), state.stagedSource)
     }
 
     @Test fun oldEngineIsOutdatedEvenWhenItsOwnDaemonIsLive() {
@@ -223,6 +292,29 @@ class EngineFilesTest {
             val payload = EnginePayload("a".repeat(40), EnginePayload.destinations.keys.associateWith { "new-$it".toByteArray() })
             test(module, root, EngineFiles(module, root) { _, _ -> }, payload)
         } finally { base.deleteRecursively() }
+    }
+
+    @Test fun directMatchRequiresAllBundledFilesWithoutSymlinks() = scenario { module, _, _, _ ->
+        val destinations = EnginePayload.destinations
+        destinations.forEach { (name, relative) -> File(module, relative).writeBytes(binaries.getValue(name)) }
+        assertTrue(RootCli.filesMatchBundled(module, destinations, bundled))
+        val daemon = File(module, destinations.getValue("zygiskd64"))
+        daemon.writeText("modified")
+        assertFalse(RootCli.filesMatchBundled(module, destinations, bundled))
+        assertTrue(daemon.delete())
+        assertFalse(RootCli.filesMatchBundled(module, destinations, bundled))
+        val copy = File(module, "copy").apply { writeBytes(binaries.getValue("zygiskd64")) }
+        Files.createSymbolicLink(daemon.toPath(), copy.toPath())
+        assertFalse(RootCli.filesMatchBundled(module, destinations, bundled))
+    }
+
+    @Test fun directMatchRejectsFilesOutsideTheRuntimeDirectory() = scenario { module, root, _, _ ->
+        val loader = File(module, "lib64/libzygisk.so")
+        loader.writeBytes(binaries.getValue("libzygisk.so"))
+        val destinations = mapOf("libzygisk.so" to "lib64/libzygisk.so")
+        assertTrue(RootCli.filesMatchBundled(module, destinations, bundled))
+        Files.createSymbolicLink(File(root, "lib64").toPath(), loader.parentFile.toPath())
+        assertFalse(RootCli.filesMatchBundled(root, destinations, bundled))
     }
 
     @Test fun stagesAndRestoresExactOriginalBytes() = scenario { module, root, files, payload ->
