@@ -1,7 +1,8 @@
 {
-  "repository": "https://github.com/ryuya0124/app-isolation-engine",
-  "commit": "9ebbf33c0200c5d76e25d0e33abd47f23af130a5",
+  "repository": "https://github.com/Android-Mods-Tools/app-isolation-engine",
+  "commit": "0f5525b29ed20b5c57ed925eebea79dba4df7c8c",
   "api": 1,
+  "znModule": "app_isolation_zn",
   "upstreamRepository": "https://github.com/OnyxZygisk/OnyxZygisk",
   "upstream": "820b68b31527c41d5decf4a47765167ebe795dc8"
 }

@@ -1,0 +1,120 @@
+package dev.ryuya.appisolationtools
+
+import java.io.File
+import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
+
+internal const val ZN_ID = "app_isolation_zn"
+private const val MAX_ZIP = 8 * 1024 * 1024
+
+private fun ZipFile.asset(name: String, limit: Int): ByteArray {
+    val entry = requireNotNull(getEntry("assets/engine/zn/$name")) { "内蔵モジュールがありません" }
+    require(entry.size in 1..limit)
+    return getInputStream(entry).use { it.readNBytes(limit + 1) }.also { require(it.size.toLong() == entry.size) }
+}
+
+/** 同一キーが複数ある場合は値を確定しない。 */
+internal fun String.field(key: String, separator: Char = '='): String =
+    lineSequence().filter { separator in it && it.substringBefore(separator).trim() == key }
+        .singleOrNull()?.substringAfter(separator)?.trim().orEmpty()
+
+internal data class ZnManifest(
+    val moduleId: String, val version: String, val versionCode: Int, val source: String,
+    val sha256So: String, val sha256Zip: String,
+) {
+    companion object {
+        fun fromApk(apk: File) = ZipFile(apk).use { fromZip(it) }
+
+        fun fromZip(zip: ZipFile): ZnManifest {
+            val text = zip.asset("zn.properties", 4096).toString(Charsets.UTF_8)
+            require(text.field("api") == "1" && text.field("abi") == "arm64-v8a")
+            require(text.field("moduleId") == ZN_ID)
+            val version = text.field("version")
+            val code = requireNotNull(text.field("versionCode").toIntOrNull())
+            val source = text.field("source")
+            require(version.isNotBlank() && code > 0 && Regex("[0-9a-f]{40}").matches(source))
+            fun digest(key: String) = text.field(key).also { require(Regex("[0-9a-f]{64}").matches(it)) }
+            return ZnManifest(ZN_ID, version, code, source, digest("sha256.so"), digest("sha256.zip"))
+        }
+    }
+}
+
+internal data class ZnPayload(val manifest: ZnManifest, val zipBytes: ByteArray) {
+    companion object {
+        fun fromApk(apk: File): ZnPayload = ZipFile(apk).use { apkZip ->
+            val manifest = ZnManifest.fromZip(apkZip)
+            val bytes = apkZip.asset("$ZN_ID.zip", MAX_ZIP)
+            require(sha256(bytes) == manifest.sha256Zip) { "モジュールの ZIP が破損しています" }
+            ZipInputStream(bytes.inputStream()).use { archive ->
+                var found = false
+                var remaining = 16 * 1024 * 1024
+                var entries = 0
+                while (true) {
+                    val entry = archive.nextEntry ?: break
+                    require(++entries <= 128 && !entry.name.startsWith('/') && ".." !in entry.name.split('/'))
+                    val data = archive.readNBytes(remaining + 1)
+                    remaining -= data.size
+                    require(remaining >= 0)
+                    if (entry.name != "zygisk/arm64-v8a.so") continue
+                    require(!found && sha256(data) == manifest.sha256So)
+                    require(data.size >= 20 && data.take(6) == listOf<Byte>(127, 69, 76, 70, 2, 1) &&
+                        data[18] == 183.toByte() && data[19] == 0.toByte()) { "ARM64 用の ELF が必要です" }
+                    found = true
+                }
+                require(found) { "ARM64 モジュールがありません" }
+            }
+            ZnPayload(manifest, bytes)
+        }
+    }
+}
+
+internal data class ZygiskNextStatus(
+    val version: String, val enforceDenylist: Int, val injectState: Int, val rootStatus: String,
+    val znModuleLoaded: Boolean,
+) {
+    companion object {
+        fun parse(modulePropText: String, znctlStatusText: String): ZygiskNextStatus {
+            fun value(key: String) = znctlStatusText.field(key, ':')
+            return ZygiskNextStatus(
+                modulePropText.field("version"),
+                value("enforce_denylist").toIntOrNull()?.takeIf { it in 0..2 } ?: -1,
+                value("inject_state").toIntOrNull() ?: -1,
+                value("root_status"),
+                value("modules64").split(',').any { it.trim() == ZN_ID },
+            )
+        }
+    }
+}
+
+internal data class ZnModuleState(
+    val bundledVersion: String, val bundledSource: String,
+    val installedVersion: String, val pendingVersion: String,
+    val companionLive: Boolean, val outdated: Boolean, val denylistConflict: Boolean,
+    val ready: Boolean, val canAutoUpdate: Boolean,
+) {
+    val installed get() = installedVersion.isNotBlank()
+    val pendingUpdate get() = pendingVersion.isNotBlank()
+    val rebootRequired get() = pendingUpdate || (installed && !companionLive)
+
+    companion object {
+        fun evaluate(
+            bundled: ZnManifest, backend: String, installedPropText: String?, pendingPropText: String?,
+            companionStatusText: String, bootId: String, companionPidLive: Boolean, znStatus: ZygiskNextStatus?,
+        ): ZnModuleState {
+            val version = installedPropText.orEmpty().field("version")
+            val pending = pendingPropText.orEmpty().field("version")
+            val live = companionPidLive && bootId.isNotBlank() && with(companionStatusText) {
+                field("api") == "1" && field("boot") == bootId &&
+                    field("strict_namespace") == "1" && field("commit") == bundled.source
+            }
+            val active = backend == "zygisk_next"
+            val outdated = version.isNotBlank() && version != bundled.version && pending != bundled.version
+            val conflict = active && znStatus?.enforceDenylist == 1
+            return ZnModuleState(
+                bundled.version, bundled.source.take(7), version, pending, live, outdated, conflict,
+                ready = active && version.isNotBlank() && live && pending.isBlank() && !outdated && !conflict,
+                canAutoUpdate = active && outdated && pending.isBlank(),
+            )
+        }
+    }
+}

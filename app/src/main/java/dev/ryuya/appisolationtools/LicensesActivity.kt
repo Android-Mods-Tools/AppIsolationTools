@@ -28,7 +28,7 @@ class LicensesActivity : AppCompatActivity() {
         }
         root.addView(MaterialToolbar(this).apply {
             title = getString(R.string.licenses)
-            setNavigationIcon(androidx.appcompat.R.drawable.abc_ic_ab_back_material)
+            setNavigationIcon(R.drawable.ic_back)
             setNavigationContentDescription(R.string.back)
             setNavigationOnClickListener { finish() }
         })
@@ -38,7 +38,7 @@ class LicensesActivity : AppCompatActivity() {
         for (i in 0 until entries.length()) {
             val entry = entries.getJSONObject(i)
             val label = MaterialTextView(this).apply {
-                text = entry.getString("title") + "\n" + entry.optString("version") + " · " + entry.getString("license")
+                text = getString(R.string.license_entry, entry.getString("title"), entry.optString("version"), entry.getString("license"))
                 setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyLarge)
                 setPadding(28, 26, 28, 26)
             }

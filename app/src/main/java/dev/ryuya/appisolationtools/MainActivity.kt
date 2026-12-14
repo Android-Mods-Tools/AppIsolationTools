@@ -1,6 +1,12 @@
 package dev.ryuya.appisolationtools
 
 import android.content.Intent
+import androidx.core.net.toUri
+import android.util.LruCache
+import com.google.android.material.color.MaterialColors
+import com.google.android.material.snackbar.Snackbar
+import com.google.android.material.R as Material
+import org.json.JSONObject
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.View
@@ -22,6 +28,8 @@ import com.google.android.material.tabs.TabLayout
 import com.google.android.material.textview.MaterialTextView
 
 class MainActivity : AppCompatActivity() {
+    private val icons by lazy { AppIcons(this) }
+    private val labels = LruCache<String, String>(64)
     private lateinit var model: IsolationModel
     private lateinit var body: LinearLayout
     private lateinit var progress: LinearProgressIndicator
@@ -31,7 +39,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(savedInstanceState)
-        createDeviceProtectedStorageContext() // Rules remain attributable while the device is locked.
+        createDeviceProtectedStorageContext() // ロック中も端末保護領域を利用できるようにする。
         selectedPage = savedInstanceState?.getInt("page") ?: 0
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -55,12 +63,10 @@ class MainActivity : AppCompatActivity() {
         model.state.observe(this) { value ->
             state = value
             render()
-            if (value.autoStaged && value.data?.optBoolean("engineActivationNeeded") == true) {
-                model.consumeAutoStagedNotice()
-                MaterialAlertDialogBuilder(this).setTitle(R.string.auto_staged_title)
-                    .setMessage(getString(R.string.auto_staged_message, value.data.optString("bundledSource")))
-                    .setNegativeButton(R.string.later, null)
-                    .setPositiveButton(R.string.activate_engine) { _, _ -> confirmActivation() }.show()
+            if (value.autoStaged || value.autoUpdatedZn) {
+                val notice = if (value.autoStaged) R.string.auto_staged_title else R.string.auto_zn
+                Snackbar.make(root, notice, Snackbar.LENGTH_SHORT).show()
+                model.consumeNotices()
             }
         }
         tabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
@@ -72,20 +78,31 @@ class MainActivity : AppCompatActivity() {
         render()
     }
 
+    override fun onDestroy() { icons.close(); super.onDestroy() }
     override fun onResume() { super.onResume(); model.perform() }
     override fun onSaveInstanceState(outState: Bundle) { outState.putInt("page", selectedPage); super.onSaveInstanceState(outState) }
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
-    private fun card(): LinearLayout {
+    private fun card(tone: Int? = null): LinearLayout {
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(20), dp(20), dp(20)) }
-        val card = MaterialCardView(this).apply { addView(content) }
+        val card = MaterialCardView(this).apply {
+            if (tone != null) setCardBackgroundColor(MaterialColors.getColor(this, tone))
+            addView(content)
+        }
         body.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
         return content
     }
 
-    private fun text(parent: LinearLayout, value: CharSequence, style: Int = com.google.android.material.R.style.TextAppearance_Material3_BodyMedium) {
+    private fun text(
+        parent: LinearLayout, value: CharSequence,
+        style: Int = Material.style.TextAppearance_Material3_BodyMedium,
+        ink: Int? = null,
+    ) {
         parent.addView(MaterialTextView(this).apply {
-            text = value; setTextAppearance(style); setPadding(0, dp(5), 0, dp(7))
+            text = value
+            setTextAppearance(style)
+            if (ink != null) setTextColor(MaterialColors.getColor(this, ink))
+            setPadding(0, dp(5), 0, dp(7))
         })
     }
 
@@ -96,6 +113,7 @@ class MainActivity : AppCompatActivity() {
     private fun render() {
         body.removeAllViews()
         progress.visibility = if (state.loading) View.VISIBLE else View.GONE
+        if (selectedPage == 0) state.data?.let(::banners)
         state.error?.let { text(card(), getString(R.string.error_detail, it)) }
         when (selectedPage) {
             0 -> targetPage()
@@ -110,26 +128,67 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton(R.string.activate_confirm) { _, _ -> model.perform("activate-engine") }.show()
     }
 
+    private fun confirm(title: Int, message: Int, operation: String) {
+        MaterialAlertDialogBuilder(this).setTitle(title).setMessage(message)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(title) { _, _ -> model.perform(operation) }.show()
+    }
+
+    private fun confirmReboot() = confirm(R.string.reboot, R.string.reboot_explanation, "reboot-device")
+
+    private fun banners(data: JSONObject) {
+        when (data.optString("backend")) {
+            "onyx" -> if (data.optBoolean("engineActivationNeeded")) {
+                val box = card(Material.attr.colorPrimaryContainer)
+                text(box, getString(R.string.activation_pending), Material.style.TextAppearance_Material3_TitleMedium, Material.attr.colorOnPrimaryContainer)
+                button(box, R.string.activate_engine, ::confirmActivation)
+            }
+            "zygisk_next" -> {
+                if (data.optBoolean("znRebootRequired")) {
+                    val box = card(Material.attr.colorPrimaryContainer)
+                    text(box, getString(R.string.reboot_pending), Material.style.TextAppearance_Material3_TitleMedium, Material.attr.colorOnPrimaryContainer)
+                    button(box, R.string.reboot, ::confirmReboot)
+                }
+                if (data.optBoolean("znDenylistConflict")) {
+                    val box = card(Material.attr.colorErrorContainer)
+                    text(box, getString(R.string.conflict), ink = Material.attr.colorOnErrorContainer)
+                    button(box, R.string.umount) { model.perform("zn-denylist-umount") }
+                }
+            }
+        }
+    }
+
+    private fun isolatedPackages(data: JSONObject?): Set<String> {
+        val names = data?.optJSONArray("isolatedPackages") ?: return emptySet()
+        return (0 until names.length()).map { names.getString(it) }.toSet()
+    }
+
+    private fun label(name: String): String = labels.get(name) ?: runCatching {
+        packageManager.getApplicationInfo(name, 0).loadLabel(packageManager).toString().also { labels.put(name, it) }
+    }.getOrDefault(name)
+
     private fun targetPage() {
         val data = state.data
-        val hero = card()
-        val targetLabel = runCatching {
-            packageManager.getApplicationInfo(model.targetPackage, 0).loadLabel(packageManager).toString()
-        }.getOrDefault(model.targetPackage)
-        text(hero, targetLabel, com.google.android.material.R.style.TextAppearance_Material3_HeadlineSmall)
-        text(hero, model.targetPackage, com.google.android.material.R.style.TextAppearance_Material3_LabelMedium)
-        button(hero, R.string.choose_app) { AppPickerDialog.show(this, model::selectPackage) }
-        text(hero, getString(when {
+        val isolated = isolatedPackages(data)
+        val name = model.targetPackage
+        val targetLabel = label(name)
+        val target = card()
+        target.addView(AppRow(this, target = true).apply {
+            bind(AppPickerItem(name, targetLabel, false, data?.optBoolean("enabled") == true, true), icons)
+        })
+        button(target, R.string.choose_app) {
+            AppPickerDialog.show(this, name, isolated, model::selectPackage)
+        }
+        text(target, getString(when {
             data == null -> R.string.state_root_required
-            data.optBoolean("enginePending") -> R.string.state_repair
+            state.autoUpdatingZn -> R.string.updating_zn
             state.autoStaging -> R.string.state_auto_staging
-            data.optBoolean("engineOutdated") -> R.string.state_engine_outdated
-            data.optBoolean("engineActivationNeeded") -> R.string.state_restart_pending
-            !data.optBoolean("engineReady") -> R.string.state_engine_required
+            data.optString("backend") == "onyx" && data.optBoolean("enginePending") -> R.string.state_repair
+            data.optString("backend") == "onyx" && data.optBoolean("engineOutdated") -> R.string.state_engine_outdated
+            !data.optBoolean("effectiveReady") -> R.string.state_engine_required
             data.optBoolean("enabled") -> R.string.state_configured
             else -> R.string.state_off
         }))
-        val target = card()
         if (data != null && !data.optBoolean("installed")) text(target, getString(R.string.state_not_installed))
         target.addView(MaterialSwitch(this).apply {
             text = getString(R.string.isolation_toggle)
@@ -144,12 +203,52 @@ class MainActivity : AppCompatActivity() {
             }
         })
         text(target, getString(R.string.isolation_detail))
+        if (isolated.isNotEmpty()) {
+            val apps = card()
+            text(apps, getString(R.string.isolated_count, isolated.size), Material.style.TextAppearance_Material3_TitleMedium)
+            for (pkg in isolated) {
+                apps.addView(AppRow(this).apply {
+                    bind(AppPickerItem(pkg, label(pkg), false, true, pkg == name), icons)
+                    isEnabled = !state.loading && pkg !in IsolationPolicy.PROTECTED_PACKAGES
+                    isFocusable = true
+                    setOnClickListener { model.selectPackage(pkg) }
+                })
+            }
+        }
+        if (data == null) return
         val engine = card()
-        text(engine, getString(R.string.engine_title), com.google.android.material.R.style.TextAppearance_Material3_TitleMedium)
+        text(engine, getString(R.string.engine_title), Material.style.TextAppearance_Material3_TitleMedium)
+        backendDetails(engine, data)
+        when (data.optString("backend")) {
+            "onyx" -> onyxControls(engine, data)
+            "zygisk_next" -> znControls(engine, data)
+            else -> {
+                text(engine, getString(R.string.backend_missing))
+                znControls(engine, data)
+            }
+        }
+    }
+
+    private fun znControls(engine: LinearLayout, data: JSONObject) {
+        val title = when {
+            data.optBoolean("znOutdated") -> R.string.update_zn
+            data.optBoolean("znInstalled") || data.optBoolean("znPendingUpdate") -> R.string.reinstall_zn
+            else -> R.string.install_zn
+        }
+        button(engine, title) { confirm(title, R.string.install_explanation, "install-zn-module") }
+        if (data.optBoolean("znRebootRequired")) button(engine, R.string.reboot, ::confirmReboot)
+        if (data.optBoolean("znInstalled") || data.optBoolean("znPendingUpdate")) {
+            button(engine, R.string.uninstall_zn) {
+                confirm(R.string.uninstall_zn, R.string.remove_explanation, "uninstall-zn-module")
+            }
+        }
+    }
+
+    private fun onyxControls(engine: LinearLayout, data: JSONObject) {
         text(engine, getString(R.string.engine_detail))
-        val pending = data?.optBoolean("enginePending") == true
-        val staged = data?.optBoolean("engineStaged") == true
-        val outdated = data?.optBoolean("engineOutdated") == true
+        val pending = data.optBoolean("enginePending")
+        val staged = data.optBoolean("engineStaged")
+        val outdated = data.optBoolean("engineOutdated")
         if (!pending && (outdated || !staged)) {
             val title = if (outdated) R.string.update_engine else R.string.install_engine
             button(engine, title) {
@@ -160,7 +259,7 @@ class MainActivity : AppCompatActivity() {
         if (!pending && staged && data.optBoolean("runtimeStaged")) {
             button(engine, R.string.activate_engine, ::confirmActivation)
         }
-        if (data?.optBoolean("enginePreviouslyStaged") == true || staged || pending) {
+        if (data.optBoolean("enginePreviouslyStaged") || staged || pending) {
             button(engine, R.string.restore_engine) {
                 MaterialAlertDialogBuilder(this).setTitle(R.string.restore_engine).setMessage(R.string.restore_explanation)
                     .setNegativeButton(android.R.string.cancel, null).setPositiveButton(R.string.restore_engine) { _, _ -> model.perform("restore-engine") }.show()
@@ -168,22 +267,62 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun backendDetails(box: LinearLayout, data: JSONObject) {
+        val backend = data.optString("backend")
+        val value = when (backend) {
+            "onyx" -> "OnyxZygisk ${data.optString("onyxVersion")}"
+            "zygisk_next" -> "Zygisk Next ${data.optString("znVersion")}"
+            else -> getString(R.string.undetected)
+        }
+        text(box, getString(R.string.backend, value))
+        if (backend == "onyx") {
+            text(box, getString(R.string.bundled_source, data.optString("bundledSource").ifBlank { "—" }))
+            text(box, getString(R.string.staged_source, data.optString("stagedSource").ifBlank { "—" }))
+        } else {
+            if (backend == "zygisk_next") {
+                val mode = when (data.optInt("znEnforceDenylist", -1)) {
+                    0 -> R.string.disabled
+                    1 -> R.string.enforced
+                    2 -> R.string.only_umount
+                    else -> R.string.unknown
+                }
+                text(box, getString(R.string.denylist, getString(mode)))
+            }
+            val status = when {
+                data.optBoolean("znPendingUpdate") -> R.string.pending
+                data.optBoolean("znOutdated") -> R.string.outdated
+                data.optBoolean("znRebootRequired") -> R.string.pending
+                data.optBoolean("znInstalled") && data.optBoolean("znCompanionLive") -> R.string.running
+                else -> R.string.absent
+            }
+            text(box, getString(R.string.companion, getString(status)))
+            text(box, getString(R.string.zn_bundled, data.optString("znBundledVersion"), data.optString("znBundledSource")))
+            text(box, getString(R.string.zn_installed, data.optString("znInstalledVersion").ifBlank { "—" }))
+            if (data.optBoolean("znPendingUpdate")) text(box, getString(R.string.zn_pending, data.optString("znPendingVersion")))
+        }
+    }
+
     private fun diagnosticPage() {
         val box = card()
-        text(box, getString(R.string.diagnostics_title), com.google.android.material.R.style.TextAppearance_Material3_TitleLarge)
+        text(box, getString(R.string.diagnostics_title), Material.style.TextAppearance_Material3_TitleLarge)
         text(box, getString(R.string.diagnostics_detail))
         val data = state.data
         if (data != null) {
-            text(box, getString(R.string.bundled_source, data.optString("bundledSource").ifBlank { "—" }))
-            text(box, getString(R.string.staged_source, data.optString("stagedSource").ifBlank { "—" }))
-            for ((label, key) in listOf(R.string.engine_loaded to "engineReady", R.string.policy_enabled to "enabled")) {
-                text(box, getString(label) + ": " + getString(if (data.optBoolean(key)) R.string.yes else R.string.no))
+            backendDetails(box, data)
+            fun flag(label: Int, key: String) {
+                val value = getString(if (data.optBoolean(key)) R.string.yes else R.string.no)
+                text(box, getString(R.string.state_value, getString(label), value))
             }
+            if (data.optString("backend") == "zygisk_next") flag(R.string.companion_live, "znCompanionLive")
+            flag(R.string.engine_loaded, "effectiveReady")
+            text(box, getString(R.string.isolated_count, isolatedPackages(data).size))
+            text(box, model.targetPackage, Material.style.TextAppearance_Material3_TitleSmall)
+            flag(R.string.policy_enabled, "enabled")
             val processes = data.optJSONArray("processes")
             if (processes == null || processes.length() == 0) text(box, getString(R.string.no_processes))
             else for (i in 0 until processes.length()) {
                 val process = processes.getJSONObject(i)
-                text(box, process.getString("process"), com.google.android.material.R.style.TextAppearance_Material3_LabelLarge)
+                text(box, process.getString("process"), Material.style.TextAppearance_Material3_LabelLarge)
                 text(box, getString(R.string.overlay_count, process.optString("systemOverlays", "?")))
             }
             text(box, getString(R.string.verification_limit))
@@ -193,9 +332,22 @@ class MainActivity : AppCompatActivity() {
 
     private fun aboutPage() {
         val box = card()
-        text(box, getString(R.string.app_name), com.google.android.material.R.style.TextAppearance_Material3_HeadlineSmall)
+        text(box, getString(R.string.app_name), Material.style.TextAppearance_Material3_HeadlineSmall)
         text(box, getString(R.string.about_detail))
         text(box, "© ryuya0124 · AGPL-3.0")
+        text(box, getString(R.string.repositories), Material.style.TextAppearance_Material3_TitleMedium)
+        for (repo in listOf("Android-Mods-Tools/AppIsolationTools", "Android-Mods-Tools/app-isolation-engine")) {
+            box.addView(MaterialTextView(this).apply {
+                text = repo
+                setTextColor(MaterialColors.getColor(this, androidx.appcompat.R.attr.colorPrimary))
+                setPadding(0, dp(14), 0, dp(14))
+                isFocusable = true
+                setOnClickListener {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, "https://github.com/$repo".toUri())) }
+                        .onFailure { Snackbar.make(body, "https://github.com/$repo", Snackbar.LENGTH_LONG).show() }
+                }
+            })
+        }
         button(box, R.string.licenses) { startActivity(Intent(this, LicensesActivity::class.java)) }
     }
 }

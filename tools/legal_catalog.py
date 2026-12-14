@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate or verify notices against the resolved runtime. Never assumes an unknown license."""
+"""実行時依存関係とライセンス表示を照合し、不明なものは拒否する。"""
 import argparse
 import io
 import json
@@ -15,17 +15,31 @@ CACHE = Path.home() / ".gradle/caches/modules-2/files-2.1"
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--check", action="store_true")
-    check = parser.parse_args().check
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--update-project", action="store_true", help="依存関係が同一の場合に自プロジェクトの表記だけを更新する")
+    args = parser.parse_args()
     coordinates = sorted(set((ROOT / "app/build/runtime-dependencies.txt").read_text().splitlines()))
-    if check:
-        entries = json.loads((ASSETS / "legal/libraries.json").read_text())
-        assert {e["id"] + ":" + e["version"] for e in entries if ":" in e["id"]} == set(coordinates)
-        for e in entries:
+    project_version = re.search(r"versionName '([^']+)'", (ROOT / "app/build.gradle").read_text())[1]
+    catalog = ASSETS / "legal/libraries.json"
+    entries = [
+        dict(id="project", title="App Isolation Tools", version=project_version, license="AGPL-3.0", asset="legal/PROJECT-AGPL-3.0.txt"),
+        dict(id="onyx-engine", title="OnyxZygisk / Zygisk Next 用分離モジュール", version="OnyxZygisk v1.09 / API 1", license="AGPL-3.0 and component licenses", asset="legal/ONYX-NOTICE.txt"),
+        dict(id="native-notices", title="Native dependency notices", version="", license="Component licenses", asset="legal/NATIVE-NOTICES.txt"),
+        dict(id="notices", title="Third-party notices", version="", license="Bundled notices", asset="legal/THIRD-PARTY-NOTICES.txt"),
+    ]
+    if args.check or args.update_project:
+        current = json.loads(catalog.read_text())
+        libraries = [e for e in current if ":" in e["id"]]
+        assert sorted(e["id"] + ":" + e["version"] for e in libraries) == coordinates
+        for e in entries + libraries:
             assert (ASSETS / e["asset"]).is_file()
+        if args.update_project:
+            catalog.write_text(json.dumps(entries + libraries, ensure_ascii=False, indent=2) + "\n")
+        else:
+            assert [e for e in current if ":" not in e["id"]] == entries
         print(f"Legal catalog verified: {len(coordinates)} runtime components")
         return
-    entries = [dict(id="project", title="App Isolation Tools", version=re.search(r"versionName '([^']+)'", (ROOT / "app/build.gradle").read_text())[1], license="AGPL-3.0", asset="legal/PROJECT-AGPL-3.0.txt")]
     notices = []
     seen = set()
 
@@ -75,9 +89,6 @@ def main():
         entries.append(dict(id=group + ":" + module, title=module, version=version,
                             license="Apache License 2.0", asset="legal/APACHE-2.0.txt",
                             notice=coordinate + "\nCopyright belongs to the respective authors. See the bundled third-party notices."))
-    entries.append(dict(id="onyx-engine", title="OnyxZygisk and native engine dependencies", version="v1.09-isolation.1", license="AGPL-3.0 and component licenses", asset="legal/ONYX-NOTICE.txt"))
-    entries.append(dict(id="native-notices", title="Native dependency notices", version="", license="Component licenses", asset="legal/NATIVE-NOTICES.txt"))
-    entries.append(dict(id="notices", title="Third-party notices", version="", license="Bundled notices", asset="legal/THIRD-PARTY-NOTICES.txt"))
     (ASSETS / "legal/libraries.json").write_text(json.dumps(entries, ensure_ascii=False, indent=2) + "\n")
     (ASSETS / "legal/THIRD-PARTY-NOTICES.txt").write_text("\n\n".join(notices) + "\n")
     print(f"Generated {len(coordinates)} library entries and {len(seen)} embedded notices")

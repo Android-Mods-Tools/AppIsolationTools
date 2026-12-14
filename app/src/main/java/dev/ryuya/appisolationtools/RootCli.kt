@@ -8,19 +8,26 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
 /** 配備と有効化は別の操作とし、アプリからの自動実行は配備だけに限定する。 */
 object RootCli {
     private val root = File("/data/adb/app-isolation-tools")
     private val module = File("/data/adb/modules/onyxzygisk")
+    private val zn = File("/data/adb/modules/zygisksu")
+    private val znDaemon = File(zn, "bin/zygiskd")
+    private val installedModule = File("/data/adb/modules/$ZN_ID")
+    private val pendingModule = File("/data/adb/modules_update/$ZN_ID")
+    private val managers = listOf("/data/adb/ksu/bin/ksud", "/data/adb/ap/bin/apd")
+    private val magisk = listOf("/system/bin/magisk", "/debug_ramdisk/magisk", "/sbin/magisk")
     private val policy = File(root, "policy.v1")
     private var targetPackage = IsolationPolicy.TARGET
 
     @JvmStatic fun main(args: Array<String>) {
         try {
             require(Process.myUid() == 0) { "Root is required" }
-            val automatic = args.size == 4 && args[1] == "stage-engine" && args[3] == "--auto"
+            val automatic = args.size == 4 && args[1] in setOf("stage-engine", "install-zn-module") && args[3] == "--auto"
             require(args.size in 2..3 || automatic)
             targetPackage = args.getOrNull(2) ?: IsolationPolicy.TARGET
             require(IsolationPolicy.validPackage(targetPackage) && targetPackage !in IsolationPolicy.PROTECTED_PACKAGES) { "Unsupported target package" }
@@ -31,7 +38,7 @@ object RootCli {
                 "enable" -> locked { updatePolicy(true) }
                 "disable" -> locked { updatePolicy(false) }
                 "stage-engine" -> locked {
-                    require(onyxSupported()) { "OnyxZygisk v1.09 is required" }
+                    require(isModuleActive(module) && onyxSupported()) { "OnyxZygisk v1.09 is required" }
                     if (automatic) {
                         // status 取得後の復元や別セッションでの更新を上書きしない。
                         val state = engineState(EngineManifest.fromApk(apk), enginePending())
@@ -45,7 +52,21 @@ object RootCli {
                     updatePolicy(false)
                     deployment().restore(File(root, "runtime/originals/libzygisk.so").isFile)
                 }
+                "install-zn-module" -> locked { installZn(apk, automatic) }
+                "uninstall-zn-module" -> locked { uninstallZn() }
+                "zn-denylist-umount" -> locked {
+                    require(backend() == "zygisk_next")
+                    znCommand("enforce-denylist", "just_umount")
+                }
+                "reboot-device" -> {
+                    println(JSONObject().put("ok", true).put("rebootScheduled", true))
+                    System.out.flush()
+                    ProcessBuilder("/system/bin/sh", "-c", "/system/bin/svc power reboot || /system/bin/reboot")
+                        .redirectInput(File("/dev/null")).redirectOutput(File("/dev/null")).redirectErrorStream(true).start()
+                    return
+                }
                 "activate-engine" -> {
+                    require(isModuleActive(module) && onyxSupported())
                     locked { activateEngine(apk) }
                     println(JSONObject().put("ok", true).put("restartScheduled", true))
                     return
@@ -58,23 +79,107 @@ object RootCli {
         }
     }
 
-    private fun command(vararg args: String): String {
+    private fun command(vararg args: String, timeout: Long = 5): String {
         val process = ProcessBuilder(*args).redirectErrorStream(true).start()
-        // All commands here have bounded output. A root helper never invokes arbitrary input.
+        // インストーラが出力待ちで停止しないよう、終了を待つ間も上限付きで読み出す。
+        val result = FutureTask { process.inputStream.use { it.readNBytes(131073) } }
         try {
-            check(process.waitFor(5, TimeUnit.SECONDS)) { "System query timed out" }
-            val text = process.inputStream.use { it.readNBytes(131073) }.toString(Charsets.UTF_8)
-            require(text.length <= 131072)
-            check(process.exitValue() == 0) { text.take(250) }
+            Thread(result).apply { isDaemon = true }.start()
+            check(process.waitFor(timeout, TimeUnit.SECONDS)) { "コマンドがタイムアウトしました" }
+            val bytes = result.get(1, TimeUnit.SECONDS)
+            require(bytes.size <= 131072)
+            val text = bytes.toString(Charsets.UTF_8)
+            check(process.exitValue() == 0) { text.take(250).ifBlank { "コマンドに失敗しました" } }
             return text
-        } finally { process.destroy() }
+        } finally {
+            if (process.isAlive) process.destroyForcibly()
+            result.cancel(true)
+        }
+    }
+
+    internal fun isModuleActive(dir: File) = Files.isDirectory(dir.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+        listOf("disable", "remove").all { Files.notExists(File(dir, it).toPath(), LinkOption.NOFOLLOW_LINKS) }
+
+    internal fun backend(onyxActive: Boolean = isModuleActive(module), znActive: Boolean = isModuleActive(zn)) = when {
+        onyxActive -> "onyx"
+        znActive -> "zygisk_next"
+        else -> "none"
+    }
+
+    private fun znCommand(vararg args: String): String {
+        require(znDaemon.isFile && znDaemon.canExecute() && !Files.isSymbolicLink(znDaemon.toPath()))
+        return command(znDaemon.path, "znctl", *args)
+    }
+
+    private fun metadata(file: File): String? {
+        if (Files.notExists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) return null
+        require(Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS))
+        return readBounded(file, 4096)
+    }
+
+    private fun bootId() = readBounded(File("/proc/sys/kernel/random/boot_id"), 4096).trim()
+
+    private fun znState(bundled: ZnManifest, backend: String, boot: String, status: ZygiskNextStatus?): ZnModuleState {
+        val text = metadata(File(root, "zn-companion.status")).orEmpty()
+        val pid = text.field("pid").toIntOrNull()
+        val live = pid != null && pid > 1 && File("/proc/$pid").isDirectory
+        fun properties(dir: File) = if (isModuleActive(dir)) metadata(File(dir, "module.prop")) else null
+        return ZnModuleState.evaluate(
+            bundled, backend, properties(installedModule), properties(pendingModule), text, boot, live, status,
+        )
+    }
+
+    private fun executable(path: String) = File(path).let { it.isFile && it.canExecute() }
+
+    private fun installZn(apk: File, automatic: Boolean) {
+        val payload = ZnPayload.fromApk(apk)
+        val current = backend()
+        require(current != "onyx") { "OnyxZygisk が有効です" }
+        if (automatic) {
+            // 自動更新条件は DenyList のモードに依存しない。
+            val state = znState(payload.manifest, current, bootId(), null)
+            require(state.canAutoUpdate) { "モジュールの状態が変わりました。再確認してください" }
+        }
+        val installer = (managers + magisk).firstOrNull(::executable)
+            ?: error("KernelSU、APatch、Magisk のインストーラが見つかりません")
+        val file = File(root, ".zn-module-install.zip")
+        atomicWrite(file, payload.zipBytes) { Os.chmod(it.path, 0x180) }
+        try {
+            if (installer in managers) command(installer, "module", "install", file.path, timeout = 30)
+            else command(installer, "--install-module", file.path, timeout = 30)
+        } finally {
+            Files.deleteIfExists(file.toPath())
+        }
+    }
+
+    private fun uninstallZn() {
+        val manager = managers.firstOrNull(::executable)
+        if (manager != null) {
+            command(manager, "module", "uninstall", ZN_ID, timeout = 30)
+        } else if (Files.isDirectory(installedModule.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            atomicWrite(File(installedModule, "remove"), byteArrayOf())
+        }
+        removePendingModule(pendingModule)
+    }
+
+    /** 更新用ディレクトリ以外には移動せず、内部のリンクもたどらない。 */
+    internal fun removePendingModule(dir: File) {
+        val path = dir.toPath()
+        if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) return
+        require(dir.name == ZN_ID && dir.canonicalFile == dir.absoluteFile)
+        require(Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
+        Files.walk(path, 16).use { paths ->
+            val entries = paths.limit(1025).iterator().asSequence().toList()
+            require(entries.size <= 1024)
+            entries.asReversed().forEach { Files.delete(it) }
+        }
     }
 
     private fun uid(): Int? {
         val text = command("/system/bin/cmd", "package", "list", "packages", "--user", "0", "-U", targetPackage)
         return text.lineSequence().mapNotNull { line ->
             Regex("package:${Regex.escape(targetPackage)} uid:([0-9]+)").matchEntire(line.trim())?.groupValues?.get(1)?.toIntOrNull()
-        }.singleOrNull()
+        }.singleOrNull()?.takeIf { IsolationPolicy.selectable(targetPackage, it) }
     }
 
     private fun ensurePrivateRoot() {
@@ -94,6 +199,9 @@ object RootCli {
     private fun updatePolicy(enabled: Boolean) {
         ensurePrivateRoot()
         val rules = if (policy.exists()) IsolationPolicy.decode(readBounded(policy, 8192)) else emptyList()
+        require(rules.none { it.packageName == targetPackage && it.uid >= 100000 }) {
+            "別の Android ユーザーの設定は変更できません"
+        }
         val remaining = rules.filterNot { it.packageName == targetPackage }
         val next = if (enabled) remaining + IsolationRule(requireNotNull(uid()) { "Target app is not installed" }, targetPackage) else remaining
         fun save(values: List<IsolationRule>) {
@@ -117,17 +225,16 @@ object RootCli {
         val attributes = Os.stat(destination.path)
         Os.chown(staged.path, attributes.st_uid, attributes.st_gid)
         Os.chmod(staged.path, attributes.st_mode and 0x1ff)
-        // Preserve the execute label, not just Unix mode, on the staged inode.
-        val selinux = Class.forName("android.os.SELinux")
-        val context = selinux.getMethod("getFileContext", String::class.java).invoke(null, destination.path) as? String
-        require(!context.isNullOrBlank()) { "Cannot read original SELinux context" }
-        check(selinux.getMethod("setFileContext", String::class.java, String::class.java).invoke(null, staged.path, context) == true) { "Cannot preserve SELinux context" }
+        // 置換後も実行に必要な SELinux ラベルを保つ。
+        val context = Os.getxattr(destination.path, "security.selinux")
+        require(context.isNotEmpty()) { "SELinux ラベルがありません" }
+        Os.setxattr(staged.path, "security.selinux", context, 0)
+        check(Os.getxattr(staged.path, "security.selinux").contentEquals(context)) { "SELinux ラベルを保持できません" }
     }
 
     internal fun onyxSupported(prop: File = File(module, "module.prop")): Boolean = runCatching {
-        prop.isFile && !Files.isSymbolicLink(prop.toPath()) && readBounded(prop, 4096).lineSequence().any {
-            it == "version=v1.09" || it == "version=v1.09-isolation.1"
-        }
+        val line = metadata(prop)?.lineSequence()?.singleOrNull { it.startsWith("version=") }
+        line != null && Regex("version=v1[.]09(?:-[a-zA-Z0-9._+-]+)?").matches(line)
     }.getOrDefault(false)
 
     private fun enginePending(): Boolean = listOf("engine.pending", "runtime/engine.pending").any {
@@ -146,7 +253,7 @@ object RootCli {
         runtimeStatusText = runtimeText,
         daemonLive = daemonLive,
         enginePending = pending,
-        onyxSupported = onyxSupported(),
+        onyxSupported = isModuleActive(module) && onyxSupported(),
     )
 
     /** 明示的なソフト再起動の確認後だけ実行する。 */
@@ -173,7 +280,7 @@ object RootCli {
         }
         require(File("/system/bin/setsid").canExecute()) { "Detached reload helper is unavailable" }
         val script = File(root, "activate.sh")
-        // Trap also starts zygote on error; a bounded stop must precede daemon termination.
+        // 停止の待ち時間に上限を設け、失敗時も終了処理で zygote を起動する。
         val commands = EngineActivationPlan.script(pid)
         atomicWrite(script, commands.toByteArray()) { Os.chmod(it.path, 0x1c0) }
         ProcessBuilder("/system/bin/setsid", "/system/bin/sh", script.path)
@@ -194,16 +301,29 @@ object RootCli {
         val runtime = File("/data/adb/onyxzygisk/isolation.status")
         val runtimeText = if (runtime.isFile) readBounded(runtime, 4096) else ""
         val daemonPid = Regex("(?m)^pid=([0-9]+)$").find(runtimeText)?.groupValues?.get(1)
-        val boot = readBounded(File("/proc/sys/kernel/random/boot_id"), 4096).trim()
+        val boot = bootId()
         val daemonLive = daemonPid != null && runtimeText.lineSequence().any { it == "boot=$boot" }
             && runCatching { readBounded(File("/proc/$daemonPid/comm"), 4096).contains("zygiskd") }.getOrDefault(false)
         val pending = enginePending()
         val engine = engineState(bundled, pending, runtimeText, daemonLive)
+        val onyxActive = isModuleActive(module)
+        val znActive = isModuleActive(zn)
+        val backend = backend(onyxActive, znActive)
+        val status = ZygiskNextStatus.parse(
+            if (znActive) metadata(File(zn, "module.prop")).orEmpty() else "",
+            if (znActive) runCatching { znCommand("status") }.getOrDefault("") else "",
+        )
+        val znState = znState(ZnManifest.fromApk(apk), backend, boot, status)
+        val removalPending = Files.exists(File(installedModule, "remove").toPath(), LinkOption.NOFOLLOW_LINKS)
         val enabled = rules.any { it.packageName == targetPackage && it.uid == targetUid }
         val observations = JSONArray()
         File("/proc").listFiles().orEmpty().filter { it.name.all(Char::isDigit) }.forEach { dir ->
             val name = runCatching { File(dir, "cmdline").inputStream().use { it.readNBytes(512) }.toString(Charsets.UTF_8).substringBefore('\u0000') }.getOrNull()
-            if (name == targetPackage || name?.startsWith(targetPackage + ":") == true) {
+            if (targetUid != null && name != null && name.substringBefore(':') == targetPackage) {
+                val processUid = runCatching {
+                    readBounded(File(dir, "status"), 16384).field("Uid", ':').substringBefore('\t').toInt()
+                }.getOrNull() ?: return@forEach
+                if (!IsolationPolicy.matchesProcess(targetPackage, targetUid, name, processUid)) return@forEach
                 val mounts = runCatching { readBounded(File(dir, "mountinfo"), 1048576) }.getOrNull()
                 val overlays = mounts?.lineSequence()?.count { line ->
                     val fields = line.split(' ')
@@ -220,6 +340,23 @@ object RootCli {
             .put("enginePreviouslyStaged", engine.previouslyStaged)
             .put("engineActivationNeeded", engine.engineActivationNeeded).put("canAutoStage", engine.canAutoStage)
             .put("bundledSource", engine.bundledSource).put("stagedSource", engine.stagedSource)
+            .put("backend", backend).put("onyxActive", onyxActive).put("znActive", znActive)
+            .put("onyxVersion", if (onyxActive) metadata(File(module, "module.prop")).orEmpty().field("version") else "")
+            .put("isolatedPackages", JSONArray(rules.map { it.packageName }))
+            .put("znVersion", status.version).put("znEnforceDenylist", status.enforceDenylist)
+            .put("znInjectState", status.injectState).put("znRootStatus", status.rootStatus)
+            .put("znModuleLoaded", status.znModuleLoaded)
+            .put("znInstalled", znState.installed).put("znPendingUpdate", znState.pendingUpdate)
+            .put("znInstalledVersion", znState.installedVersion).put("znPendingVersion", znState.pendingVersion)
+            .put("znBundledVersion", znState.bundledVersion).put("znBundledSource", znState.bundledSource)
+            .put("znOutdated", znState.outdated).put("znRebootRequired", znState.rebootRequired || removalPending)
+            .put("znCompanionLive", znState.companionLive).put("znReady", znState.ready)
+            .put("znDenylistConflict", znState.denylistConflict).put("canAutoUpdateZn", znState.canAutoUpdate)
+            .put("effectiveReady", when (backend) {
+                "onyx" -> engine.engineReady
+                "zygisk_next" -> znState.ready
+                else -> false
+            })
             .put("processes", observations).put("targetHook", false).put("bypassVerified", false)
     }
 }

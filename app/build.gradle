@@ -1,16 +1,16 @@
 plugins { id 'com.android.application' }
 android {
-    namespace 'dev.ryuya.appisolationtools'
+    namespace = 'dev.ryuya.appisolationtools'
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
     buildToolsVersion '37.0.0'
     defaultConfig {
         applicationId 'dev.ryuya.appisolationtools'
-        minSdk 36
+        minSdk 35
         targetSdk 37
-        versionCode 7
-        versionName '0.1.6'
+        versionCode 8
+        versionName '0.2.0'
     }
     androidResources {
         // 対応ロケール（英語・日本語）のみを APK に収録する
@@ -20,12 +20,12 @@ android {
         includeInApk = false
         includeInBundle = false
     }
-    buildFeatures { buildConfig true }
+    buildFeatures { buildConfig = true }
     buildTypes {
         release {
             debuggable false
             minifyEnabled true
-            shrinkResources true
+            shrinkResources = true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             vcsInfo {
                 include = false
@@ -52,7 +52,7 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
-    lint { abortOnError true }
+    lint { abortOnError = true }
 }
 dependencies {
     implementation 'com.google.android.material:material:1.14.0'

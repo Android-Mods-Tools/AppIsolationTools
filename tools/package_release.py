@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and verify a signed release APK without exposing private signing material."""
+"""秘密鍵を公開せずに配布用 APK を作成し検証する。"""
 import argparse
 import hashlib
 import json
@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 import zipfile
 import io
+
+from zn_payload import MAX_ZIP, MODULE_ID, ZIP_NAME, read_entry, verify_zn
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS = Path(os.environ.get("ANDROID_HOME", Path.home() / "Library/Android/sdk")) / "build-tools/37.0.0"
@@ -21,11 +23,15 @@ def run(*args):
 def validate(apk):
     badging = run(TOOLS / "aapt2", "dump", "badging", apk)
     assert "name='dev.ryuya.appisolationtools'" in badging and "targetSdkVersion:'37'" in badging
+    assert "minSdkVersion:'35'" in badging
     assert "application-debuggable" not in badging and "android.permission.INTERNET" not in badging
     with zipfile.ZipFile(apk) as archive:
         properties = dict(line.split("=", 1) for line in archive.read("assets/engine/engine.properties").decode().splitlines())
         pin = json.loads((ROOT / "engine-source.json").read_text())
         assert properties["api"] == "1" and properties["source"] == pin["commit"]
+        assert pin["znModule"] == MODULE_ID
+        verify_zn(read_entry(archive, "assets/engine/zn/zn.properties", 4096),
+                  read_entry(archive, "assets/engine/zn/" + ZIP_NAME, MAX_ZIP), pin["commit"])
         for name in ("libzygisk.so", "zygiskd64"):
             data = archive.read("assets/engine/arm64-v8a/" + name)
             assert hashlib.sha256(data).hexdigest() == properties["sha256." + name]
@@ -79,7 +85,7 @@ def main():
     run("git", "archive", "--format=zip", "--prefix=AppIsolationTools/", "--output=" + str(source), args.source_ref)
     engine = ROOT.parent / "OnyxZygisk"
     pin = json.loads((ROOT / "engine-source.json").read_text())
-    # Archive the pinned engine revision even when its working checkout has advanced.
+    # 作業ツリーが進んでいても固定コミットのソースを収録する。
     run("git", "-C", engine, "cat-file", "-e", pin["commit"] + "^{commit}")
     assert not run("git", "-C", engine, "status", "--porcelain").strip()
     with zipfile.ZipFile(source, "a", compression=zipfile.ZIP_DEFLATED) as archive:

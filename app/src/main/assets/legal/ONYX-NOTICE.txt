@@ -1,6 +1,11 @@
-OnyxZygisk system engine
-AGPL-3.0
-Upstream: https://github.com/OnyxZygisk/OnyxZygisk
-Authors: JingMatrix; Sai; Matsuzaka Yuki; upstream contributors.
+App Isolation Tools のシステム側エンジン（AGPL-3.0）
 
-The engine is staged as a root component. It is never loaded as a library by this Android app.
+対応ソース
+https://github.com/Android-Mods-Tools/app-isolation-engine
+OnyxZygisk フォークと zn-module/ の Zygisk Next 用コンパニオン（app_isolation_zn）を含みます。Zygisk Next 本体は同梱しません。
+
+上流の OnyxZygisk（AGPL-3.0）
+https://github.com/OnyxZygisk/OnyxZygisk
+著作者　JingMatrix、Sai、Matsuzaka Yuki および上流プロジェクトの貢献者
+
+エンジンは Root 権限で配備します。管理アプリのプロセスにはライブラリとして読み込みません。各依存ライブラリの著作権とライセンスは同梱の通知をご確認ください。

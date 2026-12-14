@@ -1,6 +1,6 @@
 package dev.ryuya.appisolationtools
 
-/** Both disk locations must be prepared before a zygote reload. */
+/** 有効化の前に両方の配置先を準備する。 */
 internal class EngineDeployment(private val module: EngineFiles, private val runtime: EngineFiles) {
     fun stage(payload: EnginePayload, automatic: Boolean = false) {
         // 実行用ファイルの変更前に、モジュール側の中断や外部変更も確認する。

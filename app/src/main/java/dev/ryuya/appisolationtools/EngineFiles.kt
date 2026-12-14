@@ -48,7 +48,7 @@ internal fun atomicWrite(file: File, bytes: ByteArray, prepare: (File) -> Unit =
     } finally { pending.delete() }
 }
 
-/** Avoids a host-only ProcessHandle dependency in Android bytecode. */
+/** Android で利用できない ProcessHandle に依存せず PID を取得する。 */
 internal object ProcessHandleCompat {
     fun pid(): String = File("/proc/self").canonicalFile.name.filter { it.isDigit() }.ifEmpty { "self" }
 }
@@ -147,7 +147,7 @@ internal data class EnginePayload(val source: String, val files: Map<String, Byt
     }
 }
 
-/** Stages future-start binaries only; never signals a running process. */
+/** 次回起動用のファイルだけを置き換え、実行中のプロセスには通知しない。 */
 internal class EngineFiles(
     private val module: File,
     private val privateRoot: File,

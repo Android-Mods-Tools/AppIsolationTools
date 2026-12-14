@@ -165,11 +165,11 @@ class EngineFilesTest {
         scenario { module, _, _, _ ->
             val prop = File(module, "module.prop")
             assertFalse(RootCli.onyxSupported(prop))
-            for (version in listOf("v1.09", "v1.09-isolation.1")) {
+            for (version in listOf("v1.09", "v1.09-isolation.1", "v1.09-isolation.10")) {
                 prop.writeText("id=onyxzygisk\r\nversion=$version\r\n")
                 assertTrue(RootCli.onyxSupported(prop))
             }
-            for (invalid in listOf("version=v1.090", "version=v1.09-isolation.10", "version=v1.09\n".padEnd(4097))) {
+            for (invalid in listOf("version=v1.090", "version=v1.09-isolation.10;", "version=v1.09\n".padEnd(4097))) {
                 prop.writeText(invalid)
                 assertFalse(RootCli.onyxSupported(prop))
             }

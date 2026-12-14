@@ -1,12 +1,9 @@
 # App Isolation Tools
 
-- Keep this app and its engine in private GitHub repositories under ryuya0124, separate from the OneUI Mods series. Never make them public or publish to a public catalog/F-Droid without renewed explicit user authorization.
-
-- Kotlin, SDK 37, Android 16/17. Target APKs are never modified or instrumented.
-- No target Java/JNI/native hooks, verdict replacement, maps filtering or syscall spoofing.
-- The manager has no service, periodic worker, boot job or resident daemon.
-- Root actions use fixed commands, bounded I/O, atomic policy writes and reversible backups.
-- Backend integration changes require exact scope tests including isolated processes and Android users. Keep nonselected app behavior unchanged.
-- Never restart Android, zygote, SystemUI or Home automatically. Engine staging is distinct from activation and verification.
-- Release APKs only. Keep keys/passwords private and back up per app. All release binaries must have matching source and build instructions in the private repositories.
-- Third-party target APKs, decompiled source and personal logs stay in root .workspace.
+- 管理アプリは https://github.com/Android-Mods-Tools/AppIsolationTools 、対応エンジンは https://github.com/Android-Mods-Tools/app-isolation-engine で公開する。両方とも AGPL-3.0。公開カタログや F-Droid への掲載は別途承認を受ける。
+- Kotlin、minSdk 35、targetSdk 37、Android 15 / 16 / 17、ARM64 を対象とする。コメントと文書は日本語、識別子は英語にする。
+- Zygisk Next の分離モジュールと OnyxZygisk v1.09 の両方を維持する。対象 APK の改変、Java・JNI・ネイティブのフック、判定結果の置換、maps のフィルタ、システムコールの偽装は禁止する。
+- 管理アプリに INTERNET 権限、サービス、レシーバー、起動時の処理、定期処理、常駐ワーカーを追加しない。
+- Root 操作は固定コマンド、上限付き入出力、原子的なポリシー保存、復元可能なバックアップを使う。選択していないアプリは変更しない。バックエンドの変更時は隔離プロセス、別ユーザー、類似名を含む適用範囲を検証する。
+- 自動更新は各バックエンドにつき同一セッションで最大 1 回。常設カードと Snackbar で案内する。Android、zygote、SystemUI、ホーム、端末を自動で再起動しない。反映操作はユーザーが確認画面で明示的に承認した場合だけ実行する。
+- 配布する APK は release 版だけにする。対応するソースとビルド手順を公開し、鍵とパスワードは非公開でアプリ別にバックアップする。第三者の APK、逆コンパイル結果、個人ログはルートの .workspace 配下だけに置く。

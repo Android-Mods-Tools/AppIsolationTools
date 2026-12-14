@@ -1,6 +1,6 @@
 package dev.ryuya.appisolationtools
 
-/** A one-shot, explicitly confirmed reload; its exit trap always resumes zygote. */
+/** 確認後に一度だけ実行し、終了時に必ず zygote を再開する。 */
 internal object EngineActivationPlan {
     fun script(pid: Int): String {
         require(pid > 1)

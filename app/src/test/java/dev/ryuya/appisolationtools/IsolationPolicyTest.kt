@@ -19,6 +19,21 @@ class IsolationPolicyTest {
         }
     }
 
+    @Test fun processScopeRequiresExactNameAndSameUserForIsolatedUids() {
+        fun matches(process: String, uid: Int, target: Int = 10042) =
+            IsolationPolicy.matchesProcess("com.example.app", target, process, uid)
+        assertTrue(matches("com.example.app", 10042))
+        assertTrue(matches("com.example.app:worker", 10042))
+        assertTrue(matches("com.example.app:isolated", 99002))
+        assertTrue(matches("com.example.app:isolated", 1099002, 1010042))
+        assertFalse(matches("com.example.app2", 10042))
+        assertFalse(matches("com.example.app:worker", 10043))
+        assertFalse(matches("com.example.app.old:isolated", 99002))
+        assertFalse(matches("com.example.app", 1010042))
+        assertFalse(matches("com.example.app:isolated", 1099002))
+        assertFalse(matches("com.example.app:isolated", 99002, 1010042))
+    }
+
     @Test fun quotesPathsWithoutExecutingSubstitutions() {
         assertEquals("'a'\\''b'", shellQuote("a'b"))
         assertEquals("'\$(id)'", shellQuote("\$(id)"))
