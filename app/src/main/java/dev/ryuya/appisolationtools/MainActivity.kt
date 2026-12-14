@@ -239,6 +239,7 @@ class MainActivity : AppCompatActivity() {
                 znControls(engine, data)
             }
         }
+        susfsCard(data)
     }
 
     private fun znControls(engine: LinearLayout, data: JSONObject) {
@@ -353,6 +354,41 @@ class MainActivity : AppCompatActivity() {
         if (enabled) text(box, getString(R.string.ksu_scope))
     }
 
+    private fun susfsCard(data: JSONObject) {
+        if (!data.optBoolean("susfsDetected")) return
+        val box = card()
+        text(box, getString(R.string.susfs_title), Material.style.TextAppearance_Material3_TitleMedium)
+        val unknown = getString(R.string.unknown)
+        text(box, getString(R.string.susfs_status, data.optString("susfsVersion").ifBlank { unknown },
+            data.optString("susfsVariant").ifBlank { unknown }))
+
+        data.optJSONArray("susfsFeatures")?.let { features ->
+            val names = (0 until features.length()).map { features.optString(it) }
+            val summary = susfsFeatureSummary(names)
+            text(box, getString(R.string.susfs_features, summary.size, summary.joinToString(" / ").ifEmpty { "—" }))
+        }
+        val registered = data.optInt("susfsProtectedPathsCount", -1)
+        if (registered >= 0) {
+            text(box, getString(R.string.susfs_registered, registered, data.optInt("susfsExistingPathsCount")))
+        } else {
+            text(box, getString(R.string.susfs_registration_unknown))
+        }
+        fun featureStatus(key: String, label: String): String? {
+            val value = when (data.optInt(key, -1)) {
+                1 -> R.string.enabled
+                0 -> R.string.disabled
+                else -> return null
+            }
+            return getString(R.string.state_value, label, getString(value))
+        }
+        val flags = listOfNotNull(
+            featureStatus("ksuAvcSpoof", "avc_spoof"),
+            featureStatus("ksuSelinuxHide", "selinux_hide"),
+        )
+        if (flags.isNotEmpty()) text(box, flags.joinToString("　"))
+        text(box, getString(R.string.susfs_scope))
+    }
+
     private fun diagnosticPage() {
         val box = card()
         text(box, getString(R.string.diagnostics_title), Material.style.TextAppearance_Material3_TitleLarge)
@@ -379,6 +415,7 @@ class MainActivity : AppCompatActivity() {
             text(box, getString(R.string.verification_limit))
         }
         button(box, R.string.refresh) { model.perform() }
+        if (data != null) susfsCard(data)
     }
 
     private fun aboutPage() {

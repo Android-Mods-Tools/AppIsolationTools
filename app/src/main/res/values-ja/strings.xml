@@ -79,6 +79,13 @@
     <string name="ksu_scope">KernelSU で「モジュールをアンマウント」が有効なすべての非 root アプリが対象です。選択外のアプリでも GPU ドライバや音質モジュールが使えなくなる場合があります。</string>
     <string name="undetected">未検出</string>
     <string name="denylist">DenyList：%1$s</string>
+    <string name="susfs_title">SUSFS カーネル連携（LKM）</string>
+    <string name="susfs_status">SUSFS %1$s（%2$s / LKM 稼働中）</string>
+    <string name="susfs_features">主な有効機能（%1$d 件）：%2$s</string>
+    <string name="susfs_registered">ツール関連パスの登録件数：%1$d / %2$d 件</string>
+    <string name="susfs_registration_unknown">ツール関連パスの登録件数：不明</string>
+    <string name="susfs_scope">TempRoot の LKM 型 SUSFS のみを表示します。公式 KernelSU のカーネルソースパッチ型は未サポートです。SUSFS の設定は変更しません。</string>
+    <string name="enabled">有効</string>
     <string name="disabled">無効</string>
     <string name="enforced">強制</string>
     <string name="only_umount">アンマウントのみ</string>

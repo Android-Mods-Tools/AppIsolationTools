@@ -24,6 +24,8 @@ object RootCli {
     private const val KSUD = "/data/adb/ksu/bin/ksud"
     private val magisk = listOf("/system/bin/magisk", "/debug_ramdisk/magisk", "/sbin/magisk")
     private val policy = File(root, "policy.v1")
+    private val susfsInitState = File("/sys/module/susfs_guard_lkm/initstate")
+    private val susfsPathNode = File("/proc/susfs_path")
     private var targetPackage = IsolationPolicy.TARGET
 
     @JvmStatic fun main(args: Array<String>) {
@@ -169,6 +171,44 @@ object RootCli {
         return parseKernelUmountStatus(record.orEmpty(), boot).copy(
             supported = feature != null, featureEnabled = feature == true,
             optInEnabled = Files.isRegularFile(enabled.toPath(), LinkOption.NOFOLLOW_LINKS),
+        )
+    }
+
+    /** 仮想ファイルの公称サイズは内容の長さと異なるため、実際の読み取り量に上限を設ける。 */
+    private fun readSusfsNode(file: File, limit: Int): String? = runCatching {
+        val path = file.toPath()
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) return@runCatching null
+        Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { input ->
+            val bytes = input.readNBytes(limit + 1)
+            require(bytes.size <= limit)
+            bytes.decodeToString(throwOnInvalidSequence = true)
+        }
+    }.getOrNull()
+
+    internal fun susfsState(
+        binary: File? = resolveKsuBinary(),
+        initState: File = susfsInitState,
+        pathNode: File = susfsPathNode,
+        pathExists: (String) -> Boolean = { Files.exists(File(it).toPath(), LinkOption.NOFOLLOW_LINKS) },
+        execute: (List<String>) -> String = { command(*it.toTypedArray(), timeout = 1) },
+    ): SusfsState {
+        if (binary == null) return SusfsState()
+        val initStateText = readSusfsNode(initState, 64) ?: return SusfsState()
+        fun query(vararg args: String) = runCatching { execute(listOf(binary.path, *args)) }.getOrDefault("")
+        val support = query("susfs", "support")
+        if (!parseSusfsSupported(support)) return SusfsState()
+
+        // 機能一覧だけで管理画面への応答上限を使い切らないようにする。
+        val features = query("susfs", "features").takeIf { it.length <= 16384 }.orEmpty()
+        val state = SusfsState.evaluate(support, features, initStateText)
+        if (!state.detected) return state
+        return state.withDetails(
+            versionText = query("susfs", "version"),
+            variantText = query("susfs", "variant"),
+            procPathText = readSusfsNode(pathNode, 131072),
+            existingOwnPaths = OWN_SUSFS_PATHS.filter(pathExists),
+            selinuxHideEnabled = parseKsuFeature(query("feature", "get", "selinux_hide")),
+            avcSpoofEnabled = parseKsuFeature(query("feature", "get", "avc_spoof")),
         )
     }
 
@@ -486,6 +526,7 @@ object RootCli {
             .put("znVersion", status.version).put("znEnforceDenylist", status.enforceDenylist)
             .put("znMemoryType", status.memoryType).put("znLinker", status.linker)
             .put("ksuKernelUmountSupported", kernel.supported).put("ksuKernelUmountFeatureEnabled", kernel.featureEnabled)
+            .putSusfsState(susfsState())
             .put("znKernelUmountEnabled", kernel.optInEnabled).put("znKernelUmountActive", kernel.active)
             .put("znKernelUmountSyncedThisBoot", kernel.syncedThisBoot)
             .put("znKernelUmountTotal", kernel.totalTargets).put("znKernelUmountAdded", kernel.addedCount)
