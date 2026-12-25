@@ -57,7 +57,7 @@ android {
 dependencies {
     implementation 'com.google.android.material:material:1.14.0'
     testImplementation 'junit:junit:4.13.2'
-    testImplementation 'org.json:json:20231013'
+    testImplementation 'org.json:json:20261213'
 }
 tasks.register('writeRuntimeDependencyList') {
     doLast {
