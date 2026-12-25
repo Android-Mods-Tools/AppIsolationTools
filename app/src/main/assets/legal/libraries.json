@@ -2,7 +2,7 @@
   {
     "id": "project",
     "title": "App Isolation Tools",
-    "version": "0.4.2",
+    "version": "0.4.3",
     "license": "AGPL-3.0",
     "asset": "legal/PROJECT-AGPL-3.0.txt"
   },
@@ -430,10 +430,10 @@
   {
     "id": "org.jetbrains.kotlin:kotlin-stdlib",
     "title": "kotlin-stdlib",
-    "version": "2.4.21",
+    "version": "2.5.0",
     "license": "Apache License 2.0",
-    "asset": "legal/KOTLIN-2.4.21.txt",
-    "notice": "org.jetbrains.kotlin:kotlin-stdlib:2.4.21\nCopyright belongs to the respective authors. See the bundled third-party notices."
+    "asset": "legal/KOTLIN-2.5.0.txt",
+    "notice": "org.jetbrains.kotlin:kotlin-stdlib:2.5.0\nCopyright belongs to the respective authors. See the bundled third-party notices."
   },
   {
     "id": "org.jetbrains.kotlinx:kotlinx-coroutines-android",
