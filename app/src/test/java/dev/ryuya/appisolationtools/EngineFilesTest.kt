@@ -3,6 +3,7 @@ package dev.ryuya.appisolationtools
 import java.io.File
 import java.nio.file.Files
 import java.util.Properties
+import java.util.zip.ZipFile
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import org.junit.Assert.*
@@ -13,7 +14,7 @@ class EngineFilesTest {
     private val oldSource = "b".repeat(40)
     private val binaries = EnginePayload.destinations.keys.associateWith { "\u007fELF-$it".toByteArray() }
     private val bundled = EngineManifest(source, binaries.mapValues { sha256(it.value) })
-    private val metadata = "api=1\nabi=arm64-v8a\nsource=$source\n" +
+    private val metadata = "api=1\nabi=arm64-v8a\nsource=$source\nasset.libzygisk.so=libzygisk.so.bin\n" +
         bundled.hashes.entries.joinToString("") { "sha256.${it.key}=${it.value}\n" }
     private val running = "version=v1.09-${source.take(7)}\napi=1\nstrict_namespace=1\n"
 
@@ -66,7 +67,10 @@ class EngineFilesTest {
                     zip.closeEntry()
                 }
                 if (manifest != null) entry("engine.properties", manifest.toByteArray())
-                files.forEach { (name, bytes) -> entry("arm64-v8a/$name", bytes) }
+                files.forEach { (name, bytes) ->
+                    val asset = if (name == "libzygisk.so") "libzygisk.so.bin" else name
+                    entry("arm64-v8a/$asset", bytes)
+                }
             }
             test(apk)
         } finally { apk.delete() }
@@ -87,6 +91,8 @@ class EngineFilesTest {
             null, "", metadata.padEnd(4097), metadata.replace("api=1", "api=2"),
             metadata.replace("arm64-v8a", "x86_64"), metadata.replace(source, source.uppercase()),
             metadata.replace(source, source.dropLast(1)), metadata.substringBefore("sha256.zygiskd64"),
+            metadata.replace("libzygisk.so.bin", "../libzygisk.so"),
+            metadata.replace("asset.libzygisk.so=libzygisk.so.bin\n", ""),
             metadata.replace(loaderHash, "g".repeat(64)), metadata.replace(loaderHash, "A".repeat(64)),
             metadata.replace(loaderHash, loaderHash.dropLast(1)),
         )) {
@@ -94,6 +100,28 @@ class EngineFilesTest {
                 assertThrows(IllegalArgumentException::class.java) { EngineManifest.fromApk(apk) }
                 assertThrows(IllegalArgumentException::class.java) { EnginePayload.fromApk(apk) }
             }
+        }
+    }
+
+    @Test fun compressedLoaderIsVerifiedAndDeployedUnderItsOriginalName() {
+        withApk(metadata, binaries) { apk ->
+            ZipFile(apk).use { zip ->
+                assertNull(zip.getEntry("assets/engine/arm64-v8a/libzygisk.so"))
+                val entry = zip.getEntry("assets/engine/arm64-v8a/libzygisk.so.bin")
+                assertEquals(ZipEntry.DEFLATED, entry.method)
+            }
+            val payload = EnginePayload.fromApk(apk)
+            assertEquals(bundled.hashes["libzygisk.so"], sha256(payload.files.getValue("libzygisk.so")))
+            deploymentScenario(staged = false) { module, _, loader, deployment ->
+                deployment.stage(payload)
+                val bytes = binaries.getValue("libzygisk.so")
+                assertArrayEquals(bytes, loader.readBytes())
+                assertArrayEquals(bytes, File(module, "lib64/libzygisk.so").readBytes())
+                assertFalse(File(module, "lib64/libzygisk.so.bin").exists())
+            }
+        }
+        withApk(metadata, binaries + ("libzygisk.so" to byteArrayOf(0))) { apk ->
+            assertThrows(IllegalArgumentException::class.java) { EnginePayload.fromApk(apk) }
         }
     }
 
@@ -270,7 +298,7 @@ class EngineFilesTest {
     }
 
     @Test fun acceptsOnlySupportedOnyxVersionsAndHandlesMissingOrOversizedFiles() =
-        scenario { module, _, _, _ ->
+        scenario { module, _, _ ->
             val prop = File(module, "module.prop")
             assertFalse(RootCli.onyxSupported(prop))
             for (version in listOf("v1.09", "v1.09-isolation.1", "v1.09-isolation.10")) {
@@ -283,18 +311,18 @@ class EngineFilesTest {
             }
         }
 
-    private fun scenario(test: (File, File, EngineFiles, EnginePayload) -> Unit) {
+    private fun scenario(test: (File, File, EnginePayload) -> Unit) {
         val base = Files.createTempDirectory("isolation-engine-test").toFile()
         try {
             val module = File(base, "module")
             val root = File(base, "private").apply { mkdirs() }
             EnginePayload.destinations.values.forEach { relative -> File(module, relative).apply { requireNotNull(parentFile).mkdirs(); writeText("original-$relative") } }
             val payload = EnginePayload("a".repeat(40), EnginePayload.destinations.keys.associateWith { "new-$it".toByteArray() })
-            test(module, root, EngineFiles(module, root) { _, _ -> }, payload)
+            test(module, root, payload)
         } finally { base.deleteRecursively() }
     }
 
-    @Test fun directMatchRequiresAllBundledFilesWithoutSymlinks() = scenario { module, _, _, _ ->
+    @Test fun directMatchRequiresAllBundledFilesWithoutSymlinks() = scenario { module, _, _ ->
         val destinations = EnginePayload.destinations
         destinations.forEach { (name, relative) -> File(module, relative).writeBytes(binaries.getValue(name)) }
         assertTrue(RootCli.filesMatchBundled(module, destinations, bundled))
@@ -308,59 +336,183 @@ class EngineFilesTest {
         assertFalse(RootCli.filesMatchBundled(module, destinations, bundled))
     }
 
-    @Test fun directMatchRejectsFilesOutsideTheRuntimeDirectory() = scenario { module, root, _, _ ->
+    @Test fun directMatchRejectsFilesOutsideTheRuntimeDirectory() = scenario { module, root, _ ->
         val loader = File(module, "lib64/libzygisk.so")
         loader.writeBytes(binaries.getValue("libzygisk.so"))
         val destinations = mapOf("libzygisk.so" to "lib64/libzygisk.so")
         assertTrue(RootCli.filesMatchBundled(module, destinations, bundled))
-        Files.createSymbolicLink(File(root, "lib64").toPath(), loader.parentFile.toPath())
+        Files.createSymbolicLink(File(root, "lib64").toPath(), requireNotNull(loader.parentFile).toPath())
         assertFalse(RootCli.filesMatchBundled(root, destinations, bundled))
     }
 
-    @Test fun stagesAndRestoresExactOriginalBytes() = scenario { module, root, files, payload ->
-        files.stage(payload)
+    private val runtimePaths = mapOf("libzygisk.so" to "lib64/libzygisk.so")
+
+    private fun deploymentScenario(
+        staged: Boolean = true,
+        prepareModule: (File, File) -> Unit = { _, _ -> },
+        prepareRuntime: (File, File) -> Unit = { _, _ -> },
+        test: (File, File, File, EngineDeployment) -> Unit,
+    ) = scenario { module, root, previous ->
+        val runtime = File(root, "runtime-workdir")
+        val loader = File(runtime, "lib64/libzygisk.so")
+        requireNotNull(loader.parentFile).mkdirs()
+        loader.writeText("original-runtime")
+        val deployment = EngineDeployment(
+            EngineFiles(module, root, prepare = prepareModule),
+            EngineFiles(runtime, File(root, "runtime"), runtimePaths, prepareRuntime),
+        )
+        if (staged) deployment.stage(previous)
+        test(module, root, loader, deployment)
+    }
+
+    @Test fun stagesAndRestoresExactOriginalBytes() = deploymentScenario(false) { module, root, loader, deployment ->
+        deployment.stage(EnginePayload(source, binaries))
         assertTrue(File(root, "installed.properties").exists())
-        payload.files.forEach { (name, bytes) -> assertArrayEquals(bytes, File(module, EnginePayload.destinations.getValue(name)).readBytes()) }
-        files.restore()
+        binaries.forEach { (name, bytes) ->
+            assertArrayEquals(bytes, File(module, EnginePayload.destinations.getValue(name)).readBytes())
+        }
+        deployment.restore()
+        assertEquals("original-runtime", loader.readText())
         EnginePayload.destinations.values.forEach { assertEquals("original-$it", File(module, it).readText()) }
         assertFalse(File(root, "installed.properties").exists())
     }
 
-    @Test fun failingSecondReplacementRollsBackFirst() = scenario { module, root, _, payload ->
+    @Test fun failingSecondReplacementRollsBackBothSides() {
         var calls = 0
-        val files = EngineFiles(module, root) { _, _ -> if (++calls == 2) error("simulated label failure") }
-        assertThrows(IllegalStateException::class.java) { files.stage(payload) }
-        EnginePayload.destinations.values.forEach { assertEquals("original-$it", File(module, it).readText()) }
-        assertFalse(File(root, "engine.pending").exists())
+        deploymentScenario(false, prepareModule = { _, _ -> if (++calls == 2) error("ラベル設定失敗") }) {
+            module, _, loader, deployment ->
+            assertThrows(IllegalStateException::class.java) { deployment.stage(EnginePayload(source, binaries)) }
+            EnginePayload.destinations.values.forEach { assertEquals("original-$it", File(module, it).readText()) }
+            assertEquals("original-runtime", loader.readText())
+            assertFalse(deployment.pending)
+        }
     }
 
-    @Test fun refusesToClobberExternalEngineChanges() = scenario { module, _, files, payload ->
-        files.stage(payload)
+    @Test fun refusesToClobberExternalEngineChanges() = deploymentScenario { module, _, loader, deployment ->
         File(module, "lib64/libzygisk.so").writeText("external-update")
-        assertThrows(IllegalArgumentException::class.java) { files.stage(payload) }
-        assertThrows(IllegalArgumentException::class.java) { files.restore() }
+        assertThrows(IllegalArgumentException::class.java) { deployment.stage(EnginePayload(source, binaries)) }
+        assertThrows(IllegalArgumentException::class.java) { deployment.restore() }
         assertEquals("external-update", File(module, "lib64/libzygisk.so").readText())
+        assertEquals("new-libzygisk.so", loader.readText())
     }
 
-    @Test fun rejectsLinkedDestinationBeforeAnyReplacement() = scenario { module, _, files, payload ->
+    @Test fun rejectsLinkedDestinationBeforeAnyReplacement() = deploymentScenario(false) { module, _, loader, deployment ->
         val destination = File(module, "lib64/libzygisk.so")
         destination.delete()
         Files.createSymbolicLink(destination.toPath(), File(module, "bin/zygiskd64").toPath())
-        assertThrows(IllegalArgumentException::class.java) { files.stage(payload) }
+        assertThrows(IllegalArgumentException::class.java) { deployment.stage(EnginePayload(source, binaries)) }
         assertEquals("original-bin/zygiskd64", File(module, "bin/zygiskd64").readText())
+        assertEquals("original-runtime", loader.readText())
     }
 
-    private fun deploymentScenario(test: (File, File, File, EngineDeployment) -> Unit) =
-        scenario { module, root, files, previous ->
-            val runtime = File(root, "runtime-workdir")
-            val loader = File(runtime, "lib64/libzygisk.so")
-            requireNotNull(loader.parentFile).mkdirs()
-            loader.writeText("original-runtime")
-            val runtimeFiles = EngineFiles(runtime, File(root, "runtime"), mapOf("libzygisk.so" to "lib64/libzygisk.so")) { _, _ -> }
-            val deployment = EngineDeployment(files, runtimeFiles)
-            deployment.stage(previous)
-            test(module, root, loader, deployment)
+    // 通常の例外による自動復元を経ず、次回起動時に記録だけから復元できるかを確認する。
+    private class Interruption : Error()
+
+    @Test fun backupFailureChangesNeitherDestinationAndAllowsRetry() = deploymentScenario(false) {
+        module, root, loader, deployment ->
+        val payload = EnginePayload(source, binaries)
+        loader.writeText("")
+        assertThrows(IllegalArgumentException::class.java) { deployment.stage(payload) }
+        assertFalse(deployment.pending)
+        assertFalse(File(root, "installed.properties").exists())
+        assertFalse(File(root, "runtime/installed.properties").exists())
+        assertEquals("", loader.readText())
+        EnginePayload.destinations.values.forEach { assertEquals("original-$it", File(module, it).readText()) }
+        loader.writeText("original-runtime")
+        deployment.stage(payload)
+        assertArrayEquals(binaries.getValue("libzygisk.so"), loader.readBytes())
+    }
+
+    @Test fun firstRuntimeInterruptionHasBothBackupsAndSkipsUntouchedModule() {
+        var interrupt = true
+        deploymentScenario(false, prepareRuntime = { _, _ -> if (interrupt) throw Interruption() }) {
+            module, root, loader, deployment ->
+            val payload = EnginePayload(source, binaries)
+            assertThrows(Interruption::class.java) { deployment.stage(payload) }
+            assertTrue(deployment.pending)
+            assertTrue(File(root, "runtime/engine.pending").isFile)
+            assertFalse(File(root, "engine.pending").exists())
+            assertEquals("original-runtime", File(root, "runtime/originals/libzygisk.so").readText())
+            EnginePayload.destinations.forEach { (name, relative) ->
+                assertEquals("original-$relative", File(root, "originals/$name").readText())
+            }
+            val untouched = File(module, "bin/zygiskd64")
+            untouched.writeText("external")
+            deployment.restore()
+            assertFalse(deployment.pending)
+            assertEquals("external", untouched.readText())
+            assertEquals("original-runtime", loader.readText())
+            untouched.writeText("original-bin/zygiskd64")
+            interrupt = false
+            deployment.stage(payload)
+            assertFalse(deployment.pending)
+            assertArrayEquals(binaries.getValue("libzygisk.so"), loader.readBytes())
         }
+    }
+
+    @Test fun firstModuleInterruptionRestoresRuntimeAndPartiallyWrittenModule() {
+        var calls = 0
+        deploymentScenario(false, prepareModule = { _, _ -> if (++calls == 2) throw Interruption() }) {
+            module, root, loader, deployment ->
+            val payload = EnginePayload(source, binaries)
+            assertThrows(Interruption::class.java) { deployment.stage(payload) }
+            assertTrue(deployment.pending)
+            assertTrue(File(root, "engine.pending").exists())
+            assertArrayEquals(binaries.getValue("libzygisk.so"), loader.readBytes())
+            assertThrows(IllegalArgumentException::class.java) { deployment.stage(payload) }
+            deployment.restore()
+            assertFalse(deployment.pending)
+            assertEquals("original-runtime", loader.readText())
+            EnginePayload.destinations.values.forEach { assertEquals("original-$it", File(module, it).readText()) }
+            deployment.stage(payload)
+            assertArrayEquals(binaries.getValue("zygiskd64"), File(module, "bin/zygiskd64").readBytes())
+        }
+    }
+
+    @Test fun legacyRuntimeOnlyRecordNeedsNoModuleBackup() = deploymentScenario(false) { module, root, loader, deployment ->
+        val runtime = EngineFiles(File(root, "runtime-workdir"), File(root, "runtime"), runtimePaths) { _, _ -> }
+        runtime.backup()
+        runtime.replace(EnginePayload(source, binaries.filterKeys { it == "libzygisk.so" }), false)
+        runtime.commit()
+        assertTrue(deployment.pending)
+        assertFalse(File(root, "originals").exists())
+        deployment.restore()
+        assertFalse(deployment.pending)
+        assertEquals("original-runtime", loader.readText())
+        assertEquals("original-bin/zygiskd64", File(module, "bin/zygiskd64").readText())
+        deployment.stage(EnginePayload(source, binaries))
+    }
+
+    @Test fun runtimeOnlyFailureDoesNotRollBackPreviouslyStagedModule() {
+        var interrupt = false
+        deploymentScenario(prepareRuntime = { _, _ -> if (interrupt) throw Interruption() }) {
+            module, root, _, deployment ->
+            val originalRecord = File(root, "installed.properties").readText()
+            interrupt = true
+            assertThrows(Interruption::class.java) { deployment.stage(EnginePayload(source, binaries)) }
+            interrupt = false
+            deployment.restore()
+            assertEquals(originalRecord, File(root, "installed.properties").readText())
+            assertEquals("new-zygiskd64", File(module, "bin/zygiskd64").readText())
+            deployment.stage(EnginePayload(source, binaries))
+        }
+    }
+
+    @Test fun interruptedManualRestoreIsResumable() {
+        var interrupt = false
+        deploymentScenario(prepareModule = { _, target ->
+            if (interrupt && target.name == "zygiskd64") throw Interruption()
+        }) { module, _, loader, deployment ->
+            interrupt = true
+            assertThrows(Interruption::class.java) { deployment.restore() }
+            assertTrue(deployment.pending)
+            interrupt = false
+            deployment.restore()
+            assertFalse(deployment.pending)
+            assertEquals("original-runtime", loader.readText())
+            assertEquals("original-bin/zygiskd64", File(module, "bin/zygiskd64").readText())
+        }
+    }
 
     @Test fun automaticUpdatePreservesFirstBackupsWithMissingRuntimeRecord() =
         deploymentScenario { module, root, loader, deployment ->
@@ -372,81 +524,40 @@ class EngineFilesTest {
             )
             assertTrue(state.engineReady)
             assertArrayEquals(binaries.getValue("libzygisk.so"), loader.readBytes())
-            deployment.restore(true)
+            deployment.restore()
             assertEquals("original-runtime", loader.readText())
             EnginePayload.destinations.values.forEach { assertEquals("original-$it", File(module, it).readText()) }
         }
 
-    @Test fun restoreFinishesBeforePolicyCleanupAndIgnoresStopFailure() =
-        deploymentScenario { module, root, loader, deployment ->
-            val policy = File(root, "policy.v1")
-            val other = IsolationRule(110001, "com.example.other")
-            policy.writeText(IsolationPolicy.encode(listOf(
-                IsolationRule(10001, IsolationPolicy.TARGET), other, IsolationRule(10002, "com.example.owner"),
-            )))
-            File(root, "engine.pending").writeText("pending")
-            var stopped = false
-            RootCli.restoreEngine(deployment, policy, {
-                assertFalse(File(root, "engine.pending").exists())
+    @Test fun engineRestorePreservesAllRegistrationsAndCorruptFilesVerbatim() {
+        val rules = listOf(IsolationRule(10001, IsolationPolicy.TARGET), IsolationRule(110001, "dev.other"),
+            IsolationRule(10002, "dev.unselected"))
+        for (original in listOf(IsolationPolicy.encode(rules), "invalid\n", "x".repeat(8193))) {
+            deploymentScenario { module, root, loader, deployment ->
+                val policy = File(root, "policy.v1").apply { writeText(original) }
+                File(root, "engine.pending").writeText("pending")
+                deployment.restore()
+                assertFalse(deployment.pending)
+                assertEquals(original, policy.readText())
                 assertEquals("original-runtime", loader.readText())
                 assertEquals("original-bin/zygiskd64", File(module, "bin/zygiskd64").readText())
-            }) {
-                assertEquals(listOf(other), RootCli.readPolicy(policy))
-                stopped = true
-                error("停止失敗")
             }
-            assertTrue(stopped)
-            assertEquals(listOf(other), RootCli.readPolicy(policy))
         }
+    }
 
-    @Test fun restoreKeepsOtherUsersSelectionWithoutStoppingOwnerApp() =
-        deploymentScenario { _, root, loader, deployment ->
-            val policy = File(root, "policy.v1")
-            val rules = listOf(IsolationRule(1010001, IsolationPolicy.TARGET))
-            policy.writeText(IsolationPolicy.encode(rules))
-            var stopped = false
-            RootCli.restoreEngine(deployment, policy, {}) { stopped = true }
-            assertFalse(stopped)
-            assertEquals("original-runtime", loader.readText())
-            assertEquals(rules, RootCli.readPolicy(policy))
-        }
-
-    @Test fun restoreWritesEmptyPolicyForOwnerAndSkipsUnrelatedTarget() =
-        deploymentScenario { _, root, _, deployment ->
-            val policy = File(root, "policy.v1")
-            policy.writeText(IsolationPolicy.encode(listOf(IsolationRule(10001, "${IsolationPolicy.TARGET}.other"))))
-            RootCli.restoreEngine(deployment, policy, {}) { fail("未選択のアプリを終了しました") }
-            assertEquals("${IsolationPolicy.HEADER}\n", policy.readText())
-        }
-
-    @Test fun restoreResetsMalformedAndOversizedPolicyOnlyAfterSuccessfulRecovery() =
-        deploymentScenario { _, root, loader, deployment ->
-            val policy = File(root, "policy.v1")
-            for (text in listOf("invalid\n", "x".repeat(8193))) {
-                policy.writeText(text)
-                assertThrows(IllegalArgumentException::class.java) { RootCli.readPolicy(policy) }
-                RootCli.restoreEngine(deployment, policy, {}) {}
-                assertEquals("original-runtime", loader.readText())
-                assertEquals("${IsolationPolicy.HEADER}\n", policy.readText())
-            }
-            loader.writeText("external")
-            policy.writeText("invalid")
-            assertThrows(IllegalArgumentException::class.java) { RootCli.restoreEngine(deployment, policy, {}) {} }
-            assertEquals("invalid", policy.readText())
-        }
-
-    @Test fun policyLinksAreRejectedEvenDuringRecoveryWithoutBlockingEngineRestore() =
-        deploymentScenario { _, root, loader, deployment ->
-            val policy = File(root, "policy.v1")
-            val target = File(root, "outside")
-            Files.createSymbolicLink(policy.toPath(), target.toPath())
-            assertThrows(IllegalArgumentException::class.java) { RootCli.readPolicy(policy) }
-            target.writeText("untouched")
-            assertThrows(IllegalArgumentException::class.java) { RootCli.restoreEngine(deployment, policy, {}) {} }
-            assertEquals("original-runtime", loader.readText())
-            assertEquals("untouched", target.readText())
-            assertTrue(Files.isSymbolicLink(policy.toPath()))
-        }
+    @Test fun policyLinksAreRejectedWithoutBlockingEngineRestore() = deploymentScenario { _, root, loader, deployment ->
+        val policy = File(root, "policy.v1")
+        val target = File(root, "outside")
+        Files.createSymbolicLink(policy.toPath(), target.toPath())
+        assertThrows(IllegalArgumentException::class.java) { RootCli.readPolicy(policy) }
+        target.writeText("untouched")
+        assertThrows(IllegalArgumentException::class.java) { RootCli.restorePolicy(policy) {} }
+        assertThrows(IllegalArgumentException::class.java) { RootCli.policySnapshot(policy, IsolationPolicy.TARGET, null) }
+        deployment.restore()
+        assertEquals("original-runtime", loader.readText())
+        assertEquals("untouched", target.readText())
+        assertTrue(Files.isSymbolicLink(policy.toPath()))
+    }
 
     @Test fun pendingTransactionOnEitherSideBlocksBothWrites() =
         deploymentScenario { module, root, loader, deployment ->

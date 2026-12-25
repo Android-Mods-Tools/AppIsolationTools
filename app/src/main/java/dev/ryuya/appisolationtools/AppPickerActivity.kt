@@ -63,7 +63,7 @@ class AppPickerActivity : AppCompatActivity() {
                 R.id.filter_all -> AppFilterMode.ALL
                 else -> AppFilterMode.USER
             }
-            visible = AppPickerLogic.filterAndSort(all, mode, search.text.toString())
+            visible = AppPickerLogic.filter(all, mode, search.text.toString())
             toolbar.subtitle = getString(R.string.picker_summary, visible.size, isolated.size)
             adapter.notifyDataSetChanged()
             empty.isVisible = visible.isEmpty()
@@ -78,7 +78,7 @@ class AppPickerActivity : AppCompatActivity() {
             finish()
         }
         icons.worker.execute {
-            val entries = loadApps(current, isolated)
+            val entries = AppPickerLogic.prepare(loadApps(current, isolated), isolated, current)
             runOnUiThread {
                 if (isDestroyed || isFinishing) return@runOnUiThread
                 all = entries

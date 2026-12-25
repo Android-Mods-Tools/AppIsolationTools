@@ -9,8 +9,8 @@ android {
         applicationId 'dev.ryuya.appisolationtools'
         minSdk 35
         targetSdk 37
-        versionCode 15
-        versionName '0.4.3'
+        versionCode 16
+        versionName '0.4.4'
     }
     androidResources {
         // 対応ロケール（英語・日本語）のみを APK に収録する
@@ -33,6 +33,8 @@ android {
         }
     }
     packaging {
+        // app_process も ART 経由で APK 内の圧縮 DEX を読み込める。
+        dex { useLegacyPackaging = true }
         resources {
             // 実行時に不要なメタファイルのみ除外（assets/ および META-INF/services/ は保持）
             excludes += [

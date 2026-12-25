@@ -4,6 +4,8 @@ import io
 import re
 from zipfile import ZipFile
 
+from engine_elf import verify_elf
+
 MODULE_ID = "app_isolation_zn"
 ZIP_NAME = MODULE_ID + ".zip"
 MAX_METADATA = 4096
@@ -52,6 +54,5 @@ def verify_zn(metadata, payload, source):
         for name, key in BINARIES.items():
             data = read_entry(archive, name, MAX_EXPANDED)
             check(hashlib.sha256(data).hexdigest() == props[key], name + " のハッシュが一致しません")
-            check(len(data) >= 64 and data[:6] == b"\x7fELF\x02\x01" and data[18:20] == b"\xb7\x00",
-                  name + " は AArch64 ELF64 ではありません")
+            verify_elf(data, name)
             check(source[:7].encode() in data, name + " にソース版がありません")

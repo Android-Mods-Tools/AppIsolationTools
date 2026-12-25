@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+from engine_elf import LOADER_ASSET, verify_elf
 from zn_payload import MAX_METADATA, MAX_ZIP, MODULE_ID, ZIP_NAME, verify_zn
 import subprocess
 
@@ -31,18 +32,21 @@ def main():
         payload = stream.read(MAX_ZIP + 1)
     verify_zn(metadata, payload, source)
     binaries = {}
-    properties = ["api=1", "abi=arm64-v8a", "source=" + source]
+    properties = ["api=1", "abi=arm64-v8a", "source=" + source, "asset.libzygisk.so=" + LOADER_ASSET]
     for name, path in files.items():
-        data = path.read_bytes()
-        assert data[:6] == b"\x7fELF\x02\x01" and int.from_bytes(data[18:20], "little") == 183
+        with path.open("rb") as stream:
+            data = stream.read(16777217)
+        verify_elf(data, name)
         assert source[:7].encode() in data, "Rebuild engine binaries after the source commit"
         assert 0 < len(data) <= 16777216
-        binaries[name] = data
+        binaries[LOADER_ASSET if name == "libzygisk.so" else name] = data
         properties.append("sha256." + name + "=" + hashlib.sha256(data).hexdigest())
     # 両方の検証が完了してから、検証に使ったバイト列を保存する。
     (output / "arm64-v8a").mkdir(parents=True, exist_ok=True)
     for name, data in binaries.items():
         (output / "arm64-v8a" / name).write_bytes(data)
+    # 古い生成物が残っていると、同じローダーが非圧縮でも収録される。
+    (output / "arm64-v8a/libzygisk.so").unlink(missing_ok=True)
     (output / "zn").mkdir(exist_ok=True)
     (output / "zn" / ZIP_NAME).write_bytes(payload)
     (output / "zn/zn.properties").write_bytes(metadata)

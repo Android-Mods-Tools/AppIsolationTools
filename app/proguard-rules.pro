@@ -11,8 +11,3 @@
 -keep class dev.ryuya.appisolationtools.RootCli {
     public static void main(java.lang.String[]);
 }
-
-# ViewModelProvider によるリフレクション生成用コンストラクタを保持
--keep class dev.ryuya.appisolationtools.IsolationModel {
-    public <init>(android.app.Application);
-}

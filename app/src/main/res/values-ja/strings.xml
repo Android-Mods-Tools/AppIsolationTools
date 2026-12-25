@@ -27,7 +27,7 @@
     <string name="activate_explanation">OnyxZygiskのデーモンとAndroidの実行環境を一緒に読み込み直します。実行中のアプリは終了し、ロック画面へ戻る場合があります。現在のカーネルのRootは維持されます。作業を保存してから実行してください。更新準備だけでは再起動しません。</string>
     <string name="activate_confirm">有効化してソフト再起動</string>
     <string name="restore_engine">元のエンジンへ戻す</string>
-    <string name="restore_explanation">分離をオフにし、保存したエンジンへ戻します。復元した版はシステム側の再読み込み後に反映されます。他のモジュール設定は維持されます。</string>
+    <string name="restore_explanation">バックアップからエンジンを復元します。すべてのアプリの分離設定を保持します。復元した版はシステム側の再読み込み後に反映されます。</string>
     <string name="diagnostics_title">現在の状態</string>
     <string name="diagnostics_detail">確認操作をしたときだけ診断します。常駐サービスや対象アプリの自動起動は行いません。</string>
     <string name="engine_loaded">対応エンジンの読み込み</string>
@@ -37,7 +37,7 @@
     <string name="yes">済み</string>
     <string name="no">未完了</string>
     <string name="no_processes">対象アプリは起動していません。</string>
-    <string name="overlay_count">システムのOverlayFSマウント: %1$s件</string>
+    <string name="overlay_count">システムのOverlayFSマウント：%1$d件</string>
     <string name="verification_limit">この診断だけでは、すべての検査を通過したとは判断できません。設定・エンジンの読み込み・対象アプリの結果を分けて確認します。</string>
     <string name="refresh">もう一度確認</string>
     <string name="about_detail">対応アプリ向けの実行環境を分離して管理します。Rootが必要です。管理アプリ自身はバックグラウンドに常駐しません。</string>
@@ -126,4 +126,16 @@
     <string name="catalog_copied">ライセンス全文をコピーしました</string>
     <string name="catalog_copy_failed">全文をコピーできませんでした。必要な範囲を選択してコピーしてください。</string>
     <string name="isolation_detail">設定は次回起動時に反映されます。対象の APK や検査処理は変更しません。</string>
+    <string name="policy_corrupt">分離設定ファイルが破損しています。復元するまで登録や解除はできません。</string>
+    <string name="restore_policy">分離設定を復元</string>
+    <string name="restore_policy_explanation">破損した原本を退避し、書式が正しく重複のない登録を残します。復旧できる登録がない場合は空の設定になります。エンジンは変更しません。</string>
+    <string name="unregister">このアプリの登録を解除</string>
+    <string name="unregister_detail">未インストールの %1$s の登録だけを解除します。アプリの終了処理は行いません。</string>
+    <string name="registration_stale">登録時からアプリの UID が変わっています。再設定するには、古い登録を解除してください。</string>
+    <string name="owner_limit">所有者ユーザーの登録上限に達しました。</string>
+    <string name="engine_limit">エンジンの設定ファイルが全ユーザー合計で上限の32件に達しました。</string>
+    <string name="registration_conflict">別の登録とパッケージ名または UID が重複するため、追加できません。</string>
+    <string name="overlay_unknown">システムのOverlayFSマウント：不明</string>
+    <string name="copy_component">このコンポーネントの告知をコピー</string>
+    <string name="component_copied">このコンポーネントの告知をコピーしました</string>
 </resources>

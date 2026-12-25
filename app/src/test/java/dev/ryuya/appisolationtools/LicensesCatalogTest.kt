@@ -62,4 +62,23 @@ class LicensesCatalogTest {
             assertTrue(item.id, assets.resolve(item.asset).length() > 0)
         }
     }
+
+    @Test fun expandedNoticesReproduceTheOriginalDocumentWithinPerComponentCopyLimits() {
+        val source = File("src/main/assets/legal/NATIVE-NOTICES.txt").readText()
+        val sections = NativeNotices.expand(source)
+        assertEquals(110, sections.size)
+        assertTrue(sections.first().contains("Apache License"))
+        assertTrue(sections.all { it.length <= NativeNotices.COPY_LIMIT })
+        val original = sections.joinToString(NativeNotices.SEPARATOR)
+        assertEquals("c463bf5fc98fd25f923f2310b7bb644610b4dfd64055612836c8e0b91097b9ed",
+            sha256(original.toByteArray()))
+    }
+
+    @Test fun missingOrDuplicateSharedTextIsRejected() {
+        val first = "test\n[L01]"
+        val entry = NativeNotices.SEPARATOR + "[L01]\n本文"
+        assertThrows(IllegalArgumentException::class.java) { NativeNotices.expand(first) }
+        assertThrows(IllegalArgumentException::class.java) { NativeNotices.expand(first + entry + entry) }
+        assertEquals(listOf("test\n本文"), NativeNotices.expand(first + entry))
+    }
 }

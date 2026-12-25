@@ -44,3 +44,28 @@ internal object LicensesCatalog {
         }
     }
 }
+
+/** 末尾の共通本文を展開し、元のコンポーネント単位で表示・コピーする。 */
+internal object NativeNotices {
+    const val SEPARATOR = "\n-----------\n\n"
+    const val COPY_LIMIT = 96 * 1024
+    private val reference = Regex("""^\[L[0-9]+]$""", RegexOption.MULTILINE)
+
+    fun expand(source: String): List<String> {
+        val sections = source.split(SEPARATOR)
+        val definitions = mutableMapOf<String, String>()
+        val components = sections.filter { section ->
+            val key = section.substringBefore('\n')
+            if (!reference.matches(key)) return@filter true
+            val body = section.substringAfter('\n', "").trimEnd('\n')
+            require(body.isNotBlank() && definitions.put(key, body) == null)
+            false
+        }
+        require(components.isNotEmpty())
+        return components.map { section ->
+            val expanded = reference.replace(section) { requireNotNull(definitions[it.value]) }
+            require(expanded.isNotBlank() && !reference.containsMatchIn(expanded))
+            expanded
+        }
+    }
+}

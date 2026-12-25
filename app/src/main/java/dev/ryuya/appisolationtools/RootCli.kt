@@ -10,6 +10,7 @@ import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.StandardOpenOption
+import java.util.UUID
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
@@ -58,7 +59,8 @@ object RootCli {
                     deployment().stage(payload, automatic)
                     protectBackups()
                 }
-                "restore-engine" -> locked { restoreEngine(deployment(), policy) }
+                "restore-engine" -> locked { deployment().restore() }
+                "restore-policy" -> locked { restorePolicy(policy) }
                 "install-zn-module" -> locked { installZn(apk, automatic) }
                 "uninstall-zn-module" -> locked { uninstallZn() }
                 "zn-denylist-umount" -> locked {
@@ -450,58 +452,71 @@ object RootCli {
         Os.chown(file.path, 0, 0)
     }
 
-    internal fun readPolicy(file: File, recoverCorrupt: Boolean = false): List<IsolationRule> {
+    internal fun readPolicy(file: File): List<IsolationRule> {
         if (!regularFileExists(file)) return emptyList()
-        return try {
-            IsolationPolicy.decode(readBounded(file, 8192))
-        } catch (failure: IllegalArgumentException) {
-            // 復元時だけ書式違反や上限超過を空の設定として扱う。リンクや入出力エラーは拒否する。
-            if (!recoverCorrupt) throw failure
-            emptyList()
-        }
+        return IsolationPolicy.decode(readBounded(file, IsolationPolicy.MAX_BYTES))
     }
 
-    private fun savePolicy(file: File, rules: List<IsolationRule>, prepare: (File) -> Unit = ::preparePrivateFile) {
+    /** 書式違反だけを復旧可能な状態として返す。リンクや入出力エラーは操作を拒否する。 */
+    internal fun policySnapshot(file: File, name: String, uid: Int?): JSONObject {
+        val result = JSONObject().put("package", name).put("installed", uid != null)
+        val present = regularFileExists(file)
+        val rules = try {
+            if (present) IsolationPolicy.decode(readBounded(file, IsolationPolicy.MAX_BYTES)) else emptyList()
+        } catch (failure: IllegalArgumentException) {
+            return result.put("policyCorrupt", true)
+                .put("policyError", (failure.message ?: "Invalid policy").take(160))
+        }
+        val packages = IsolationPolicy.ownerPackages(rules)
+        return result.put("policyCorrupt", false)
+            .put("isolatedPackages", JSONArray(packages))
+            .put("registered", name in packages)
+            .put("enabled", rules.any { it.isOwner && it.packageName == name && it.uid == uid })
+            .put("registrationBlock", IsolationPolicy.registrationBlock(rules, name, uid))
+    }
+
+    private fun savePolicy(file: File, rules: List<IsolationRule>, prepare: (File) -> Unit) {
         atomicWrite(file, IsolationPolicy.encode(rules).toByteArray(), prepare)
     }
 
-    private fun stopTarget() {
-        command("/system/bin/am", "force-stop", "--user", "0", targetPackage)
-    }
-
-    internal fun restoreEngine(
-        deployment: EngineDeployment,
-        policyFile: File,
-        prepare: (File) -> Unit = ::preparePrivateFile,
-        stop: () -> Unit = ::stopTarget,
-    ) {
-        // 設定が壊れていても、中断された配備の復元を先に完了させる。
-        deployment.restore(File(policyFile.parentFile, "runtime/originals/libzygisk.so").isFile)
-        val rules = readPolicy(policyFile, recoverCorrupt = true)
-        val (owner, others) = rules.partition { it.uid < 100000 }
-        savePolicy(policyFile, others, prepare)
-        if (owner.any { it.packageName == targetPackage }) {
-            try {
-                stop()
-            } catch (_: Exception) {
-                // アプリを終了できなくても、復元済みのエンジンと設定は維持する。
-            }
-        }
-    }
-
-    private fun updatePolicy(enabled: Boolean) {
-        ensurePrivateRoot()
-        val rules = readPolicy(policy)
-        require(rules.none { it.packageName == targetPackage && it.uid >= 100000 }) {
-            "別の Android ユーザーの設定は変更できません"
-        }
-        val remaining = rules.filterNot { it.packageName == targetPackage }
-        val next = if (enabled) remaining + IsolationRule(requireNotNull(uid()) { "Target app is not installed" }, targetPackage) else remaining
-        savePolicy(policy, next)
+    /** 確認後も破損している場合だけ原本を別名で保持し、復旧結果を原子的に公開する。 */
+    internal fun restorePolicy(file: File, prepare: (File) -> Unit = ::preparePrivateFile) {
+        if (!regularFileExists(file)) return
+        // 形式上の上限を超える原本も読み取り量を制限し、途中で切れた行は採用しない。
+        val limit = 131072
+        val bytes = file.inputStream().use { it.readNBytes(limit + 1) }
+        val raw = bytes.toString(Charsets.UTF_8)
+        val text = if (bytes.size > limit) raw.substringBeforeLast('\n', "") else raw
         try {
-            stopTarget()
+            require(bytes.size <= IsolationPolicy.MAX_BYTES)
+            IsolationPolicy.decode(text)
+            return
+        } catch (_: IllegalArgumentException) {
+            // 大きな原本もコピーせず保持する。退避できない場合は上書きしない。
+            val backup = File(file.parentFile, "${file.name}.corrupt-${UUID.randomUUID()}")
+            val recovered = IsolationPolicy.recover(text)
+            Files.createLink(backup.toPath(), file.toPath())
+            savePolicy(file, recovered, prepare)
+        }
+    }
+
+    internal fun updatePolicy(
+        enabled: Boolean,
+        file: File = policy,
+        name: String = targetPackage,
+        installedUid: Int? = uid(),
+        prepare: (File) -> Unit = ::preparePrivateFile,
+        stop: () -> Unit = { command("/system/bin/am", "force-stop", "--user", "0", name) },
+    ) {
+        val rules = readPolicy(file)
+        val next = IsolationPolicy.updateOwner(rules, name, installedUid, enabled)
+        if (next == rules) return
+        savePolicy(file, next, prepare)
+        if (installedUid == null) return
+        try {
+            stop()
         } catch (failure: Exception) {
-            savePolicy(policy, rules)
+            savePolicy(file, rules, prepare)
             throw failure
         }
     }
@@ -527,9 +542,7 @@ object RootCli {
         line != null && Regex("version=v1[.]09(?:-[a-zA-Z0-9._+-]+)?").matches(line)
     }.getOrDefault(false)
 
-    private fun enginePending(): Boolean = listOf("engine.pending", "runtime/engine.pending").any {
-        !Files.notExists(File(root, it).toPath(), LinkOption.NOFOLLOW_LINKS)
-    }
+    private fun enginePending() = deployment().pending
 
     internal fun filesMatchBundled(
         dir: File,
@@ -553,7 +566,7 @@ object RootCli {
     ): EngineUpdateState {
         val moduleInstalled = readEngineProperties(File(root, "installed.properties"))
         val runtimeInstalled = readEngineProperties(File(root, "runtime/installed.properties"))
-        return EngineUpdateState.evaluate(
+        val state = EngineUpdateState.evaluate(
             bundled = bundled,
             moduleInstalled = moduleInstalled,
             runtimeInstalled = runtimeInstalled,
@@ -566,6 +579,13 @@ object RootCli {
             runtimeDirectMatch = runtimeInstalled == null && !pending &&
                 filesMatchBundled(runtimeDir, runtimeDestinations, bundled),
         )
+        // 実行用だけを復元した直後は、旧版に記録された内容と一致しない限り手動で再配備する。
+        if (state.canAutoStage && runtimeInstalled == null) {
+            val previous = moduleInstalled?.getProperty("sha256.libzygisk.so")
+            val matches = runCatching { sha256(readEngineBinary(File(runtimeDir, "lib64/libzygisk.so"))) == previous }
+            if (!matches.getOrDefault(false)) return state.copy(canAutoStage = false)
+        }
+        return state
     }
 
     /** 明示的なソフト再起動の確認後だけ実行する。 */
@@ -613,7 +633,6 @@ object RootCli {
 
     private fun snapshot(apk: File): JSONObject {
         val targetUid = uid()
-        val rules = readPolicy(policy)
         val bundled = EngineManifest.fromApk(apk)
         val runtime = File("/data/adb/onyxzygisk/isolation.status")
         val runtimeText = metadata(runtime).orEmpty()
@@ -635,7 +654,6 @@ object RootCli {
         val znManifest = runCatching { ZnManifest.fromApk(apk) }.getOrNull()
         val znState = znState(znManifest, backend, boot, status, kernel)
         val removalPending = Files.exists(File(installedModule, "remove").toPath(), LinkOption.NOFOLLOW_LINKS)
-        val enabled = rules.any { it.packageName == targetPackage && it.uid == targetUid }
         val observations = JSONArray()
         File("/proc").listFiles().orEmpty().filter { it.name.all(Char::isDigit) }.forEach { dir ->
             val name = runCatching { File(dir, "cmdline").inputStream().use { it.readNBytes(512) }.toString(Charsets.UTF_8).substringBefore('\u0000') }.getOrNull()
@@ -653,8 +671,8 @@ object RootCli {
                 observations.put(JSONObject().put("process", name).put("pid", dir.name).put("systemOverlays", overlays ?: JSONObject.NULL))
             }
         }
-        return JSONObject().put("package", targetPackage).put("installed", targetUid != null)
-            .put("enabled", enabled).put("enginePending", pending)
+        return policySnapshot(policy, targetPackage, targetUid)
+            .put("enginePending", pending)
             .put("engineStaged", engine.engineStaged).put("runtimeStaged", engine.runtimeStaged)
             .put("engineReady", engine.engineReady).put("engineOutdated", engine.engineOutdated)
             .put("enginePreviouslyStaged", engine.previouslyStaged)
@@ -662,7 +680,6 @@ object RootCli {
             .put("bundledSource", engine.bundledSource).put("stagedSource", engine.stagedSource)
             .put("backend", backend).put("onyxActive", onyxActive).put("znActive", znActive)
             .put("onyxVersion", if (onyxActive) metadata(File(module, "module.prop")).orEmpty().field("version") else "")
-            .put("isolatedPackages", JSONArray(rules.map { it.packageName }))
             .put("znVersion", status.version).put("znEnforceDenylist", status.enforceDenylist)
             .put("znMemoryType", status.memoryType).put("znLinker", status.linker)
             .put("ksuKernelUmountSupported", kernel.supported).put("ksuKernelUmountFeatureEnabled", kernel.featureEnabled)

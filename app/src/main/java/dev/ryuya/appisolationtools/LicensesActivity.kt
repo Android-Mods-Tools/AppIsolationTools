@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.MenuItem
 import android.view.View
+import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -17,7 +18,10 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.core.widget.doAfterTextChanged
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.R as M
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.color.DynamicColors
@@ -26,12 +30,14 @@ import com.google.android.material.divider.MaterialDivider
 import com.google.android.material.snackbar.Snackbar
 import org.json.JSONException
 import java.io.IOException
+import java.util.concurrent.Executors
 
 class LicensesActivity : AppCompatActivity() {
     private lateinit var toolbar: MaterialToolbar
     private lateinit var content: LinearLayout
     private lateinit var scroll: ScrollView
     private var query = ""
+    private val reader = Executors.newSingleThreadExecutor()
 
     override fun onCreate(state: Bundle?) {
         DynamicColors.applyToActivityIfAvailable(this)
@@ -43,21 +49,35 @@ class LicensesActivity : AppCompatActivity() {
         scroll = requireViewById(R.id.catalog_scroll)
         toolbar.setTitle(R.string.licenses)
         query = state?.getString("query").orEmpty()
-        val entries = try {
-            LicensesCatalog.parse(readAsset(LicensesCatalog.PATH))
-        } catch (_: IOException) {
-            emptyList()
-        } catch (_: JSONException) {
-            emptyList()
-        }
         val selected = intent.getStringExtra("license_id")
-        val item = entries.find { it.id == selected }
-        when {
-            item != null -> reader(item)
-            entries.isEmpty() || selected != null -> content.addView(label(getString(R.string.license_cannot_read)))
-            else -> index(entries)
+        reader.execute {
+            try {
+                val entries = LicensesCatalog.parse(readAsset(LicensesCatalog.PATH))
+                require(entries.isNotEmpty())
+                val item = selected?.let { id -> requireNotNull(entries.find { it.id == id }) }
+                val original = item?.let { readAsset(it.asset) }
+                val sections = if (item?.id == "native-notices") NativeNotices.expand(requireNotNull(original)) else null
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    when {
+                        item == null -> index(entries)
+                        sections != null -> notices(item, sections)
+                        else -> document(item, requireNotNull(original))
+                    }
+                    if (state != null && sections == null) scroll.doOnLayout { scroll.scrollTo(0, state.getInt("offset")) }
+                }
+            } catch (failure: Exception) {
+                if (failure !is IOException && failure !is JSONException && failure !is IllegalArgumentException) throw failure
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) content.addView(label(getString(R.string.license_cannot_read)))
+                }
+            }
         }
-        if (state != null) scroll.doOnLayout { scroll.scrollTo(0, state.getInt("offset")) }
+    }
+
+    override fun onDestroy() {
+        reader.shutdownNow()
+        super.onDestroy()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -184,34 +204,71 @@ class LicensesActivity : AppCompatActivity() {
         return row
     }
 
-    private fun reader(item: LicenseEntry) {
+    private fun document(item: LicenseEntry, original: String) {
         toolbar.title = item.title
-        val meta = card(content)
-        row(meta, item, true)
+        row(card(content), item, true)
         val body = layoutInflater.inflate(R.layout.license_body, content, false)
-        val text = body.requireViewById<TextView>(R.id.license_text)
+        body.requireViewById<TextView>(R.id.license_text).text = original
         content.addView(body)
-        val original = try {
-            readAsset(item.asset)
-        } catch (_: IOException) {
-            text.setText(R.string.license_cannot_read)
-            return
-        }
-        text.text = original
-        val copy = toolbar.menu.add(android.R.string.copy)
-        copy.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-        copy.setOnMenuItemClickListener {
-            // 長い告知文は端末のクリップボード転送上限を超えることがある。
-            val message = try {
-                val clipboard = requireNotNull(getSystemService(ClipboardManager::class.java))
-                clipboard.setPrimaryClip(ClipData.newPlainText(item.title, original))
-                R.string.catalog_copied
-            } catch (_: Exception) {
-                R.string.catalog_copy_failed
+        toolbar.menu.add(android.R.string.copy).apply {
+            setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+            setOnMenuItemClickListener {
+                copy(item.title, original, R.string.catalog_copied)
+                true
             }
-            Snackbar.make(content, message, Snackbar.LENGTH_SHORT).show()
-            true
         }
+    }
+
+    private class NoticeHolder(val container: LinearLayout, val text: TextView? = null, val copy: MaterialButton? = null) :
+        RecyclerView.ViewHolder(container)
+
+    private fun notices(item: LicenseEntry, sections: List<String>) {
+        toolbar.title = item.title
+        scroll.isVisible = false
+        val list = requireViewById<RecyclerView>(R.id.notice_list)
+        list.layoutManager = LinearLayoutManager(this)
+        list.adapter = object : RecyclerView.Adapter<NoticeHolder>() {
+            override fun getItemCount() = sections.size + 1
+            override fun getItemViewType(position: Int) = if (position == 0) 0 else 1
+
+            override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): NoticeHolder {
+                val container = column().apply { layoutParams = RecyclerView.LayoutParams(-1, -2) }
+                if (viewType == 0) {
+                    row(card(container), item, true)
+                    return NoticeHolder(container)
+                }
+                val copy = MaterialButton(parent.context).apply { setText(R.string.copy_component) }
+                container.addView(copy)
+                val body = layoutInflater.inflate(R.layout.license_body, container, false)
+                container.addView(body)
+                return NoticeHolder(container, body.requireViewById(R.id.license_text), copy)
+            }
+
+            override fun onBindViewHolder(holder: NoticeHolder, position: Int) {
+                if (position == 0) return
+                val section = sections[position - 1]
+                val title = section.substringBefore('\n')
+                holder.text?.text = section
+                holder.copy?.apply {
+                    contentDescription = getString(R.string.state_value, text, title)
+                    setOnClickListener { copy(title, section, R.string.component_copied) }
+                }
+            }
+        }
+        list.isVisible = true
+    }
+
+    private fun copy(title: String, value: String, success: Int) {
+        val message = try {
+            // UTF-16 の転送量にも余裕を残し、将来の巨大な単一文書も送信前に拒否する。
+            require(value.length <= NativeNotices.COPY_LIMIT)
+            val clipboard = requireNotNull(getSystemService(ClipboardManager::class.java))
+            clipboard.setPrimaryClip(ClipData.newPlainText(title, value))
+            success
+        } catch (_: Exception) {
+            R.string.catalog_copy_failed
+        }
+        Snackbar.make(toolbar, message, Snackbar.LENGTH_SHORT).show()
     }
 
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }

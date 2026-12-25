@@ -27,7 +27,7 @@
     <string name="activate_explanation">Reload the OnyxZygisk daemon and Android framework together. Running apps will close and the device may return to its lock screen. Root remains in the running kernel. Save your work before continuing. Staging alone never restarts Android.</string>
     <string name="activate_confirm">Activate and soft restart</string>
     <string name="restore_engine">Restore previous engine</string>
-    <string name="restore_explanation">Disable isolation and restore the saved engine files. The restored engine loads when the system engine is reloaded. Other module settings remain intact.</string>
+    <string name="restore_explanation">Restore the saved engine files and keep all app isolation rules. The restored version takes effect when the system engine reloads.</string>
     <string name="diagnostics_title">Current configuration</string>
     <string name="diagnostics_detail">Checks run only when requested. This app does not keep a service running or launch the target app.</string>
     <string name="engine_loaded">Compatible engine loaded</string>
@@ -37,7 +37,7 @@
     <string name="yes">Yes</string>
     <string name="no">No</string>
     <string name="no_processes">The target app is not running.</string>
-    <string name="overlay_count">System overlay mounts: %1$s</string>
+    <string name="overlay_count">System overlay mounts: %1$d</string>
     <string name="verification_limit">These checks do not prove that every integrity test passes. Configuration, engine loading and the target app result are separate states.</string>
     <string name="refresh">Check again</string>
     <string name="about_detail">Manage a separate execution environment for supported apps. Root access is required. The manager itself has no persistent background service.</string>
@@ -126,4 +126,16 @@
     <string name="catalog_copied">License text copied</string>
     <string name="catalog_copy_failed">Could not copy the full text. Select a shorter passage to copy.</string>
     <string name="isolation_detail">Settings apply on the next launch. The target APK and its checks stay intact.</string>
+    <string name="policy_corrupt">The isolation policy is damaged. Restore it before adding or removing apps.</string>
+    <string name="restore_policy">Restore isolation policy</string>
+    <string name="restore_policy_explanation">Back up the damaged file and keep valid, unambiguous rules. If none can be recovered, the policy will be empty. The engine will stay unchanged.</string>
+    <string name="unregister">Remove this registration</string>
+    <string name="unregister_detail">Remove only the registration for %1$s. The app is no longer installed, so no app will be stopped.</string>
+    <string name="registration_stale">The app UID has changed. Remove the old registration before registering this app again.</string>
+    <string name="owner_limit">The primary user has reached the registration limit.</string>
+    <string name="engine_limit">The engine file has reached its limit of 32 rules across all users.</string>
+    <string name="registration_conflict">Another registration uses the same package name or UID.</string>
+    <string name="overlay_unknown">System overlay mounts: Unknown</string>
+    <string name="copy_component">Copy notices for this component</string>
+    <string name="component_copied">Component notices copied</string>
 </resources>

@@ -4,12 +4,14 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
 import zipfile
 import io
 
+from engine_elf import LOADER_ASSET, verify_elf
 from zn_payload import MAX_METADATA, MAX_ZIP, MODULE_ID, ZIP_NAME, read_entry, verify_zn
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -20,22 +22,46 @@ def run(*args):
     return subprocess.run([str(a) for a in args], cwd=ROOT, capture_output=True, text=True, check=True).stdout
 
 
+def verify_entries(archive):
+    jar_signature = re.compile(r"META-INF/(?:MANIFEST[.]MF|[^/]+[.](?:SF|RSA|DSA|EC)|SIG-[^/]+)", re.IGNORECASE)
+    for entry in archive.infolist():
+        if jar_signature.fullmatch(entry.filename):
+            raise ValueError("JAR 署名ファイルが残っています: " + entry.filename)
+        if re.fullmatch(r"classes[0-9]*[.]dex", entry.filename) and entry.compress_type != zipfile.ZIP_DEFLATED:
+            raise ValueError("DEX が圧縮されていません: " + entry.filename)
+    if "classes.dex" not in archive.namelist():
+        raise ValueError("classes.dex がありません")
+    prefix = "assets/engine/arm64-v8a/"
+    if prefix + "libzygisk.so" in archive.namelist():
+        raise ValueError("旧形式のローダーが残っています")
+    if archive.getinfo(prefix + LOADER_ASSET).compress_type != zipfile.ZIP_DEFLATED:
+        raise ValueError("ローダーが圧縮されていません")
+
+
 def validate(apk):
     badging = run(TOOLS / "aapt2", "dump", "badging", apk)
     assert "name='dev.ryuya.appisolationtools'" in badging and "targetSdkVersion:'37'" in badging
     assert "minSdkVersion:'35'" in badging
     assert "application-debuggable" not in badging and "android.permission.INTERNET" not in badging
     with zipfile.ZipFile(apk) as archive:
-        properties = dict(line.split("=", 1) for line in archive.read("assets/engine/engine.properties").decode().splitlines())
+        verify_entries(archive)
+        metadata = read_entry(archive, "assets/engine/engine.properties", MAX_METADATA)
+        properties = dict(line.split("=", 1) for line in metadata.decode().splitlines())
+        assert properties["abi"] == "arm64-v8a" and properties["asset.libzygisk.so"] == LOADER_ASSET
         pin = json.loads((ROOT / "engine-source.json").read_text())
         assert properties["api"] == "1" and properties["source"] == pin["commit"]
         assert pin["znModule"] == MODULE_ID
         verify_zn(read_entry(archive, "assets/engine/zn/zn.properties", MAX_METADATA),
                   read_entry(archive, "assets/engine/zn/" + ZIP_NAME, MAX_ZIP), pin["commit"])
         for name in ("libzygisk.so", "zygiskd64"):
-            data = archive.read("assets/engine/arm64-v8a/" + name)
+            asset = LOADER_ASSET if name == "libzygisk.so" else name
+            data = read_entry(archive, "assets/engine/arm64-v8a/" + asset, 16 * 1024 * 1024)
             assert hashlib.sha256(data).hexdigest() == properties["sha256." + name]
-            assert data[:6] == b"\x7fELF\x02\x01" and int.from_bytes(data[18:20], "little") == 183
+            # 配備済みの外部ビルドと同一のローダーだけは、再ビルドまで警告に留める。
+            legacy = name == "libzygisk.so" and properties["sha256." + name] == (
+                "ff0f5c18ab76dc79811fd11b43ed9f4fb8a1d2c5bb4b556396e8a43c4fcfc2f8"
+            )
+            verify_elf(data, name, allow_legacy=legacy)
     manifest = run(TOOLS / "aapt2", "dump", "xmltree", "--file", "AndroidManifest.xml", apk)
     assert "E: service" not in manifest and "E: receiver" not in manifest
     assert not any(s in manifest.lower() for s in ("testactivity", "probeactivity", "fixtureactivity", "instrumentation", "xposed"))
@@ -73,7 +99,7 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         aligned = Path(temp) / "aligned.apk"
         run(TOOLS / "zipalign", "-P", "16", "-f", "4", unsigned, aligned)
-        run(TOOLS / "apksigner", "sign", "--ks", signing / "release.keystore", "--ks-key-alias", "appisolationtools-release", "--ks-pass", "file:" + str(signing / "password"), "--debuggable-apk-permitted", "false", "--out", apk, aligned)
+        run(TOOLS / "apksigner", "sign", "--v1-signing-enabled", "false", "--ks", signing / "release.keystore", "--ks-key-alias", "appisolationtools-release", "--ks-pass", "file:" + str(signing / "password"), "--debuggable-apk-permitted", "false", "--out", apk, aligned)
     signature = run(TOOLS / "apksigner", "verify", "--verbose", "--print-certs", apk)
     certificate = (ROOT / "release-certificate.sha256").read_text().strip()
     assert certificate in signature

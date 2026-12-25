@@ -105,9 +105,10 @@ The manager checks for updates when you open it or request a status check. If th
 
 The manager attempts an automatic update at most once per backend per session. A Snackbar reports completion. A card at the top of **Apps** stays visible with the action needed to apply the update. **Updates never trigger an automatic restart.** A soft restart or device restart requires your explicit confirmation.
 
-- **To disable isolation for one app**, turn off its isolation switch and confirm.
+- **To disable isolation for one app**, turn off its isolation switch and confirm. For an uninstalled app, select its entry in the isolated apps list and choose **Remove this registration**.
+- **Restore isolation policy** backs up a damaged policy file and keeps valid, unambiguous rules. If none can be recovered, the policy will be empty.
 - **Zygisk Next** keeps your isolation settings when you select **Remove module**. This removes the companion and any pending update files. A running companion stops after the device restarts.
-- **OnyxZygisk** offers **Restore previous engine** to restore the saved files and clear all isolation rules for the primary user. If an update was interrupted, perform this recovery step first. The restored version takes effect when the system engine reloads.
+- **OnyxZygisk** offers **Restore previous engine** to restore the saved files while keeping all app isolation rules. If an update was interrupted, perform this recovery step first. The restored version takes effect when the system engine reloads.
 
 ## Source and license
 
