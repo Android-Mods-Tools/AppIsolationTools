@@ -1,6 +1,6 @@
-日本語 · [English](README.en.md)
-
 # App Isolation Tools
+
+日本語 · [English](README.en.md) · [한국어](docs/README.ko.md) · [简体中文](docs/README.zh-CN.md) · [繁體中文](docs/README.zh-TW.md) · [Русский](docs/README.ru.md) · [Português (Brasil)](docs/README.pt-BR.md) · [Bahasa Indonesia](docs/README.id.md) · [Türkçe](docs/README.tr.md) · [Español](docs/README.es.md)
 
 **ブートローダーをロックしたまま使う一時 root（Locked Bootloader／未 BLU）専用**の Android 管理アプリです。アプリごとに実行環境の分離を設定し、エンジンの稼働状況や対象プロセスのマウント状態を確認できます。
 
@@ -8,7 +8,7 @@
 
 [GitHub Releases](https://github.com/Android-Mods-Tools/AppIsolationTools/releases) からリリース APK をダウンロードするか、[Android Mods Manager](https://github.com/Android-Mods-Tools/AndroidModsManager) で「App Isolation Tools」を選びます。
 
-v0.4.2 の APK には、[エンジンのコミット `6f0d4e9`](https://github.com/Android-Mods-Tools/app-isolation-engine/commit/6f0d4e94adccab19d9f06a28528bc2d31b8c02cd) からビルドした次の 2 点を同梱しています。どちらも手動ビルドなしで管理アプリから配備・更新できます。
+リリース APK には、[エンジンのコミット `6f0d4e9`](https://github.com/Android-Mods-Tools/app-isolation-engine/commit/6f0d4e94adccab19d9f06a28528bc2d31b8c02cd) からビルドした次の 2 点を同梱しています。どちらも手動ビルドなしで管理アプリから配備・更新できます。
 
 - 改造版 OnyxZygisk v1.09 のエンジン（`v1.09-isolation.1`）
 - Zygisk Next 用コンパニオンモジュール `app_isolation_zn`（v1.1.0、内蔵版の表示は `1.1.0-6f0d4e9`）
@@ -47,7 +47,7 @@ v0.4.2 の APK には、[エンジンのコミット `6f0d4e9`](https://github.c
 
 管理アプリを開いて root 権限を許可し、「診断」で検出したバックエンドとバージョンを確認します。
 
-v0.4.1 以降、root 権限を確認できない場合は、`su` の生のエラーに代えて「Root権限がありません」と表示します。KernelSU などの root 管理アプリで App Isolation Tools にスーパーユーザー権限を許可し、「もう一度確認」をタップしてください。
+root 権限を確認できない場合は、`su` の生のエラーに代えて「Root権限がありません」と表示します。KernelSU などの root 管理アプリで App Isolation Tools にスーパーユーザー権限を許可し、「もう一度確認」をタップしてください。
 
 ### Zygisk Next
 
@@ -72,11 +72,11 @@ DenyList の強制が有効だと、リスト内のアプリでコンパニオ�
 
 ## TempRoot の LKM 型 SUSFS 連携
 
-### 自動検出（v0.4.0 以降）
+### 自動検出
 
 `susfs_guard_lkm` が稼働中（`live`）で、KernelSU が SUSFS の対応（`Supported`）と `SUSFS_LKM_MODULES` を報告した場合だけ、「アプリ」と「診断」に SUSFS カードが表示されます。シンボリックリンクの `ksud` は、リンク解決後の実体が `/data/adb` 配下の実行可能な通常ファイルの場合だけ使用します。
 
-カードにはバージョン、主な有効機能、実在するツール関連パスの総数と登録件数が表示されます。件数を取得できない場合は「不明」と表示します。件数だけでは登録元や個々のアプリからの見え方は判定できません。
+カードにはバージョン、主な有効機能、実在するツール関連パスの総数と登録件数が表示されます。件数を取得できない場合は「不明」と表示されます。件数だけでは登録元や個々のアプリからの見え方は判定できません。
 
 「診断」のカードは読み取り専用です。公式 KernelSU のカーネルソースパッチ型は未サポートです。SUSFS 非搭載端末ではカードは表示されず、従来どおりの画面を使えます。
 
@@ -88,7 +88,7 @@ DenyList の強制が有効だと、リスト内のアプリでコンパニオ�
 - **オフ**にすると、端末の起動 ID と追加記録に基づき、今回の端末起動中にこのアプリが追加したパスだけを解除します。手動や他のモジュールによる既存の登録は維持します。
 - **再同期**。保護をオンにしたまま端末を再起動した後など、管理アプリを開いたときに未登録のパスがあれば、1 セッションに 1 回まで自動で再同期を試みます。「今すぐ再同期」も選べます。
 
-### ディレクトリ権限の自動復旧（v0.4.2）
+### ディレクトリ権限の自動復旧
 
 パスごとに操作前の権限を確認し、操作後は失敗時も含めて元の安全な権限に戻します。保護の有効化・解除・再同期の終了時にも対象ディレクトリを再確認します。`0777` などグループまたはその他に書き込みを許可する権限は、次の既定値に修復します。
 
@@ -109,6 +109,14 @@ DenyList の強制が有効だと、リスト内のアプリでコンパニオ�
 - **分離設定が破損した場合**は「分離設定を復元」を選びます。原本を退避し、読み取れた登録のうち競合のないものを残します。復旧できる登録がなければ空の設定になります。
 - **Zygisk Next** の「モジュールを削除」は分離設定を残し、コンパニオンと更新待ちのファイルを削除します。稼働中のコンパニオンは端末の再起動後に停止します。
 - **OnyxZygisk** の「元のエンジンへ戻す」は、全アプリの設定を保持したまま、保存したエンジンのファイルを復元します。更新が中断した場合は、復元後にもう一度更新を準備できます。復元した版はシステム側の再読み込み後に反映されます。
+
+## 対応言語
+
+次の 10 言語に対応しています。
+
+- English / 日本語 / 한국어 / 简体中文 / 繁體中文 / Русский / Português (Brasil) / Bahasa Indonesia / Türkçe / Español
+
+Android 13 以降の OS「アプリの言語」設定（`locales_config.xml`）に対応しており、端末のシステム設定からアプリ単位で表示言語を変更できます。
 
 ## 公開ソースとライセンス
 

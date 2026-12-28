@@ -1,6 +1,6 @@
-[日本語](README.md) · English
-
 # App Isolation Tools
+
+[日本語](README.md) · English · [한국어](docs/README.ko.md) · [简体中文](docs/README.zh-CN.md) · [繁體中文](docs/README.zh-TW.md) · [Русский](docs/README.ru.md) · [Português (Brasil)](docs/README.pt-BR.md) · [Bahasa Indonesia](docs/README.id.md) · [Türkçe](docs/README.tr.md) · [Español](docs/README.es.md)
 
 App Isolation Tools is an Android manager **exclusively for temporary root with a locked bootloader**. It lets you configure isolation per app, check whether the engine is running, and inspect mounts for the target app’s processes.
 
@@ -8,7 +8,7 @@ App Isolation Tools is an Android manager **exclusively for temporary root with 
 
 Download the release APK from [GitHub Releases](https://github.com/Android-Mods-Tools/AppIsolationTools/releases) or select **App Isolation Tools** in [Android Mods Manager](https://github.com/Android-Mods-Tools/AndroidModsManager).
 
-The v0.4.2 APK bundles two components built from [engine commit `6f0d4e9`](https://github.com/Android-Mods-Tools/app-isolation-engine/commit/6f0d4e94adccab19d9f06a28528bc2d31b8c02cd). You can deploy and update both from the manager without building them yourself.
+The release APK bundles two components built from [engine commit `6f0d4e9`](https://github.com/Android-Mods-Tools/app-isolation-engine/commit/6f0d4e94adccab19d9f06a28528bc2d31b8c02cd). You can deploy and update both from the manager without building them yourself.
 
 - The modified OnyxZygisk v1.09 engine (`v1.09-isolation.1`)
 - The `app_isolation_zn` companion module for Zygisk Next (v1.1.0, displayed as `1.1.0-6f0d4e9`)
@@ -47,7 +47,7 @@ There are no comparative benchmarks for startup time or memory use with the same
 
 Open the manager, grant root access, and check the detected backend and version in **Diagnostics**.
 
-Since v0.4.1, the manager displays **Root access unavailable** in place of raw `su` errors when it cannot confirm root access. Grant App Isolation Tools superuser permission in your root manager, such as KernelSU, then tap **Check again**.
+When the manager cannot confirm root access, it displays **Root access unavailable** in place of raw `su` errors. Grant App Isolation Tools superuser permission in your root manager, such as KernelSU, then tap **Check again**.
 
 ### Zygisk Next
 
@@ -72,7 +72,7 @@ The manager also recognizes a directly flashed engine as staged when the SHA-256
 
 ## LKM-based SUSFS on TempRoot
 
-### Automatic detection (v0.4.0 and later)
+### Automatic detection
 
 The SUSFS card appears in **Apps** and **Diagnostics** only when `susfs_guard_lkm` is running (`live`) and KernelSU reports both `Supported` for SUSFS and the `SUSFS_LKM_MODULES` feature. The manager accepts a symlinked `ksud` only if it resolves to an executable regular file under `/data/adb`.
 
@@ -88,7 +88,7 @@ The **Diagnostics** card is read-only. The official KernelSU kernel source patch
 - **Turn it off** to remove only paths the manager added during the current boot. It uses the boot ID and its record of additions to preserve pre-existing manual registrations and rules from other modules.
 - **Resync** runs automatically at most once per session if the manager finds missing registrations when you open it, for example after restarting the device with protection enabled. You can also tap **Sync now** when registrations are missing.
 
-### Automatic directory permission recovery (v0.4.2)
+### Automatic directory permission recovery
 
 The manager checks permissions before each path operation and restores the original safe permissions afterward, even if the operation fails. It also rechecks the directories at the end of each enable, disable, or sync operation. If permissions allow writes by the group or others, as with `0777`, it restores the following defaults.
 
@@ -109,6 +109,14 @@ The manager attempts an automatic update at most once per backend per session. A
 - **Restore isolation policy** backs up a damaged policy file and keeps valid, unambiguous rules. If none can be recovered, the policy will be empty.
 - **Zygisk Next** keeps your isolation settings when you select **Remove module**. This removes the companion and any pending update files. A running companion stops after the device restarts.
 - **OnyxZygisk** offers **Restore previous engine** to restore the saved files while keeping all app isolation rules. If an update was interrupted, perform this recovery step first. The restored version takes effect when the system engine reloads.
+
+## Supported languages
+
+The app supports 10 languages:
+
+- English / 日本語 / 한국어 / 简体中文 / 繁體中文 / Русский / Português (Brasil) / Bahasa Indonesia / Türkçe / Español
+
+It supports Android 13+ per-app language settings (`locales_config.xml`), allowing you to choose the display language per app in Android Settings.
 
 ## Source and license
 
