@@ -9,12 +9,12 @@ android {
         applicationId 'dev.ryuya.appisolationtools'
         minSdk 35
         targetSdk 37
-        versionCode 16
-        versionName '0.4.4'
+        versionCode 17
+        versionName '0.4.5'
     }
     androidResources {
-        // 対応ロケール（英語・日本語）のみを APK に収録する
-        localeFilters += ['en', 'ja']
+        // 対応ロケール（英語・日本語・韓国語・中国語（簡体字））のみを APK に収録する
+        localeFilters += ['en', 'ja', 'ko', 'zh-rCN']
     }
     dependenciesInfo {
         includeInApk = false
