@@ -123,3 +123,9 @@ Android 13 이상의 OS 앱별 언어 설정(`locales_config.xml`)을 지원하�
 [관리 앱](https://github.com/Android-Mods-Tools/AppIsolationTools)과 [호환 엔진](https://github.com/Android-Mods-Tools/app-isolation-engine)은 [AGPL-3.0](../LICENSE) 라이선스로 공개되어 있습니다. 개발자는 ryuya0124입니다. **정보** → **오픈소스 라이선스**에서 업스트림 OnyxZygisk 및 의존 라이브러리의 라이선스와 고지 사항을 확인할 수 있습니다.
 
 [개발자 문서](DEVELOPMENT.md) · [빌드 환경](build-environment.md) · [배포 절차](releasing.md)
+
+## 개발 후원하기
+
+이 프로젝트가 도움이 되었다면 [GitHub Sponsors](https://github.com/sponsors/ryuya0124)를 통해 개발을 후원해 주세요.
+
+[![개발 후원하기](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

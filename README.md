@@ -123,3 +123,9 @@ Android 13 以降の OS「アプリの言語」設定（`locales_config.xml`）�
 [管理アプリ](https://github.com/Android-Mods-Tools/AppIsolationTools) と [対応エンジン](https://github.com/Android-Mods-Tools/app-isolation-engine) は [AGPL-3.0](LICENSE) で公開しています。著者は ryuya0124 です。「情報」→「オープンソースライセンス」で、上流の OnyxZygisk や依存ライブラリのライセンスと告知を確認できます。
 
 [開発者向け文書](docs/DEVELOPMENT.md) · [ビルド環境](docs/build-environment.md) · [配布手順](docs/releasing.md)
+
+## 開発を応援する
+
+このプロジェクトが役に立ったら、[GitHub Sponsors](https://github.com/sponsors/ryuya0124) で開発を応援していただけるとうれしいです。
+
+[![開発を応援する](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

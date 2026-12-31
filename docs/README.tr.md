@@ -123,3 +123,9 @@ Android 13 ve üzeri sürümlerde uygulama bazlı dil ayarlarını (`locales_con
 [Yönetici](https://github.com/Android-Mods-Tools/AppIsolationTools) ve [motor](https://github.com/Android-Mods-Tools/app-isolation-engine), [AGPL-3.0](../LICENSE) lisansı altında yayınlanmaktadır. Geliştirici: ryuya0124. Üst akış OnyxZygisk ve bağımlı kitaplıkların lisans ile bildirimlerini görüntülemek için **Hakkında** → **Açık kaynak lisansları** yolunu izleyin.
 
 [Geliştirici belgeleri](DEVELOPMENT.md) · [Derleme ortamı](build-environment.md) · [Yayınlama yönergeleri](releasing.md)
+
+## Geliştirmeye destek olun
+
+Bu projeyi yararlı bulduysanız çalışmalarıma [GitHub Sponsors](https://github.com/sponsors/ryuya0124) üzerinden destek olabilirsiniz.
+
+[![Geliştirmeye destek olun](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

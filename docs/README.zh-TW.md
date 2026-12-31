@@ -123,3 +123,9 @@ Zygisk Next 本體需另行安裝。在**應用程式**分頁的**系統引擎**
 [管理應用程式](https://github.com/Android-Mods-Tools/AppIsolationTools)與[相容引擎](https://github.com/Android-Mods-Tools/app-isolation-engine)皆採用 [AGPL-3.0](../LICENSE) 授權條款公開，作者為 ryuya0124。前往**關於** → **開放原始碼授權條款**即可檢視上游 OnyxZygisk 與各相依函式庫的授權及聲明。
 
 [開發者文件](DEVELOPMENT.md) · [建置環境](build-environment.md) · [發佈流程](releasing.md)
+
+## 支持開發
+
+如果這個專案對你有幫助，歡迎透過 [GitHub Sponsors](https://github.com/sponsors/ryuya0124) 支持我的開發工作。
+
+[![支持開發](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

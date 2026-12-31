@@ -123,3 +123,9 @@ Há suporte para a configuração de idioma por app do Android 13 ou superior (`
 O [gerenciador](https://github.com/Android-Mods-Tools/AppIsolationTools) e o [mecanismo](https://github.com/Android-Mods-Tools/app-isolation-engine) são publicados sob a licença [AGPL-3.0](../LICENSE). O autor é ryuya0124. Abra **Sobre** → **Licenças de código aberto** para consultar as licenças e avisos do OnyxZygisk upstream e das dependências.
 
 [Documentação para desenvolvedores](DEVELOPMENT.md) · [Ambiente de compilação](build-environment.md) · [Instruções de lançamento](releasing.md)
+
+## Apoie o desenvolvimento
+
+Se este projeto é útil para você, considere apoiar meu trabalho pelo [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Apoie o desenvolvimento](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

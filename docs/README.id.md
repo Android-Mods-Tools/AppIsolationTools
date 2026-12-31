@@ -123,3 +123,9 @@ Mendukung setelan bahasa per aplikasi pada Android 13 ke atas (`locales_config.x
 [Pengelola](https://github.com/Android-Mods-Tools/AppIsolationTools) dan [mesin](https://github.com/Android-Mods-Tools/app-isolation-engine) dipublikasikan di bawah lisensi [AGPL-3.0](../LICENSE). Penulisnya adalah ryuya0124. Buka **Tentang** → **Lisensi sumber terbuka** untuk melihat lisensi dan pemberitahuan bagi OnyxZygisk hulu serta pustaka dependensi.
 
 [Dokumentasi pengembang](DEVELOPMENT.md) · [Lingkungan build](build-environment.md) · [Panduan rilis](releasing.md)
+
+## Dukung pengembangan
+
+Jika proyek ini bermanfaat bagi Anda, Anda bisa mendukung pengembangannya melalui [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Dukung pengembangan](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

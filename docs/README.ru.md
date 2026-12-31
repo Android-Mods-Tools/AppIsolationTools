@@ -123,3 +123,9 @@ Android-менеджер, созданный **исключительно для
 [Менеджер](https://github.com/Android-Mods-Tools/AppIsolationTools) и [движок](https://github.com/Android-Mods-Tools/app-isolation-engine) распространяются под лицензией [AGPL-3.0](../LICENSE). Автор — ryuya0124. Откройте **О программе** → **Лицензии с открытым исходным кодом**, чтобы просмотреть лицензии и уведомления для оригинального OnyxZygisk и используемых библиотек.
 
 [Документация разработчика](DEVELOPMENT.md) · [Среда сборки](build-environment.md) · [Инструкции по релизу](releasing.md)
+
+## Поддержать разработку
+
+Если этот проект вам полезен, вы можете поддержать мою работу через [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Поддержать разработку](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

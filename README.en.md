@@ -123,3 +123,9 @@ It supports Android 13+ per-app language settings (`locales_config.xml`), allowi
 The [manager](https://github.com/Android-Mods-Tools/AppIsolationTools) and [engine](https://github.com/Android-Mods-Tools/app-isolation-engine) are published under the [AGPL-3.0](LICENSE) license. The author is ryuya0124. Open **About** → **Open-source licenses** to view licenses and notices for upstream OnyxZygisk and the dependencies.
 
 [Developer documentation](docs/DEVELOPMENT.md) · [Build environment](docs/build-environment.md) · [Release instructions](docs/releasing.md)
+
+## Support development
+
+If this project helps you, consider supporting my work on [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Support development](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)
